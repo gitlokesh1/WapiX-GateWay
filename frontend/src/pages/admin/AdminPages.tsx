@@ -1,6 +1,6 @@
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import {
-  Alert, Button, Card, Col, Input, Progress, Row, Select, Space, Statistic,
+  Alert, Button, Card, Col, Empty, Input, Progress, Row, Select, Space, Statistic,
   Switch, Table, Tag, Typography, message,
 } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
@@ -33,15 +33,23 @@ export function AdminOverviewPage() {
 
   return (
     <>
-      <Space style={{ marginBottom: 16 }}>
-        <Title level={3} style={{ margin: 0 }}>WapiX Admin — Overview</Title>
+      <div style={{
+        display: 'flex', flexWrap: 'wrap', alignItems: 'center',
+        gap: 12, marginBottom: 16,
+      }}>
+        <Title level={3} style={{ margin: 0, flex: '1 1 220px', minWidth: 0 }}>
+          WapiX Admin — Overview
+        </Title>
         <Button icon={<ReloadOutlined />} onClick={reload}>Refresh</Button>
-      </Space>
-      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
+      </div>
+      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
+        action={<Button size="small" onClick={reload}>Retry</Button>} />}
       <Row gutter={[16, 16]}>
         {cards.map((c) => (
-          <Col key={c.title} xs={24} sm={12} lg={8}>
-            <Card loading={loading}><Statistic title={c.title} value={c.value ?? 0} /></Card>
+          <Col key={c.title} xs={12} lg={8}>
+            <Card loading={loading} style={{ height: '100%' }}>
+              <Statistic title={c.title} value={c.value ?? '—'} />
+            </Card>
           </Col>
         ))}
       </Row>
@@ -109,30 +117,43 @@ export function AdminCustomersPage() {
       <Paragraph type="secondary">
         Change a customer plan, or disable an account to block sending and WhatsApp connect.
       </Paragraph>
-      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
-      <Space style={{ marginBottom: 16 }} wrap>
-        <Input placeholder="Search business or email" value={search} style={{ width: 280 }}
+      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
+        action={<Button size="small" onClick={reload}>Retry</Button>} />}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
+        <Input placeholder="Search business or email" value={search}
+          style={{ flex: '1 1 220px', maxWidth: 340, minWidth: 0 }}
           onChange={(e) => setSearch(e.target.value)}
           onPressEnter={() => { setAppliedSearch(search.trim()); setPage(1); }} />
         <Button icon={<SearchOutlined />}
           onClick={() => { setAppliedSearch(search.trim()); setPage(1); }}>Search</Button>
         <Button icon={<ReloadOutlined />} onClick={reload}>Refresh</Button>
-      </Space>
-      <Table rowKey="id" loading={loading} dataSource={rows} scroll={{ x: true }}
+      </div>
+      <Table rowKey="id" loading={loading} dataSource={rows} scroll={{ x: 1020 }}
+        locale={{ emptyText: (
+          <Empty description={appliedSearch
+            ? `No customers match "${appliedSearch}".`
+            : 'No customers yet.'}>
+            {appliedSearch && (
+              <Button onClick={() => { setSearch(''); setAppliedSearch(''); setPage(1); }}>
+                Clear search
+              </Button>
+            )}
+          </Empty>
+        ) }}
         pagination={{
-          current: page, pageSize, total, showSizeChanger: true,
+          current: page, pageSize, total, showSizeChanger: true, responsive: true,
           onChange: (p, ps) => { setPage(p); setPageSize(ps); },
         }}
         columns={[
-          { title: 'Business', dataIndex: 'name',
+          { title: 'Business', dataIndex: 'name', width: 260,
             render: (v: string, row: AdminTenant) => (
               <Space direction="vertical" size={0}>
-                <Text strong>{v}</Text>
-                <Text type="secondary">{row.owner_email}</Text>
+                <Text strong style={{ overflowWrap: 'anywhere' }}>{v}</Text>
+                <Text type="secondary" style={{ overflowWrap: 'anywhere' }}>{row.owner_email}</Text>
                 {row.owner_role === 'admin' && <Tag color="gold">admin</Tag>}
               </Space>
             ) },
-          { title: 'Plan', dataIndex: 'plan', render: (_: string, row: AdminTenant) => (
+          { title: 'Plan', dataIndex: 'plan', width: 140, render: (_: string, row: AdminTenant) => (
             <Select value={row.plan} style={{ width: 120 }} loading={savingId === row.id}
               onChange={(plan) => changePlan(row, plan)}
               options={[
@@ -141,21 +162,21 @@ export function AdminCustomersPage() {
                 { value: 'pro', label: 'Pro' },
               ]} />
           ) },
-          { title: 'Usage this month', render: (_: unknown, row: AdminTenant) => (
+          { title: 'Usage this month', width: 190, render: (_: unknown, row: AdminTenant) => (
             <div style={{ minWidth: 140 }}>
               <Text>{row.used_this_month.toLocaleString('en-IN')} / {row.monthly_limit.toLocaleString('en-IN')}</Text>
               <Progress size="small"
                 percent={Math.min(100, Math.round((row.used_this_month / Math.max(1, row.monthly_limit)) * 100))} />
             </div>
           ) },
-          { title: 'WhatsApp', render: (_: unknown, row: AdminTenant) => (
+          { title: 'WhatsApp', width: 140, render: (_: unknown, row: AdminTenant) => (
             <Space direction="vertical" size={0}>
               <StatusTag status={row.session_status} />
               {row.session_phone && <Text type="secondary">{row.session_phone}</Text>}
             </Space>
           ) },
-          { title: 'Joined', dataIndex: 'created_at', render: formatDate },
-          { title: 'Disabled', render: (_: unknown, row: AdminTenant) => (
+          { title: 'Joined', dataIndex: 'created_at', width: 180, render: formatDate },
+          { title: 'Disabled', width: 110, render: (_: unknown, row: AdminTenant) => (
             <Switch checked={row.disabled} loading={savingId === row.id}
               checkedChildren="off" unCheckedChildren="on"
               onChange={(checked) => changeDisabled(row, checked)} />

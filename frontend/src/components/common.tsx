@@ -3,10 +3,36 @@ import { Link, Navigate, useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { useAuth } from '../auth/AuthContext';
 
-export function Logo({ height = 36 }: { height?: number }) {
+/**
+ * Inline version of public/wapix-logo.svg, tightly cropped to the artwork.
+ * The file itself is 750x450 with the mark occupying only the middle band
+ * on a white rectangle, so rendering it at e.g. height=30 made the actual
+ * logo ~10px tall and put a white box on dark backgrounds. Same shapes,
+ * colours and wordmark here, transparent background, crisp at any size.
+ * `dark` renders the wordmark in white for dark surfaces (admin sider).
+ */
+export function Logo({ height = 36, dark = false }: { height?: number; dark?: boolean }) {
   return (
-    <Link to="/" style={{ display: 'inline-flex', alignItems: 'center' }} aria-label="Wapix home">
-      <img src="/wapix-logo.svg" alt="Wapix" style={{ height, width: 'auto', display: 'block' }} />
+    <Link to="/" style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44, paddingBlock: 5 }} aria-label="Wapix home">
+      <svg
+        viewBox="60 145 620 165"
+        height={height}
+        width={(height * 620) / 165}
+        role="img"
+        aria-label="Wapix"
+        style={{ display: 'block', maxWidth: '70vw' }}
+      >
+        <polygon points="70,155 150,155 185,235 220,155 300,155 215,300 155,300" fill="#5b00e6" />
+        <polygon points="315,155 385,155 305,300 235,300" fill="#f5a800" />
+        <text
+          x="410" y="270"
+          fontFamily="Arial, Helvetica, sans-serif"
+          fontSize="92" fontWeight="700"
+          fill={dark ? '#ffffff' : '#222222'}
+        >
+          Wapix
+        </text>
+      </svg>
     </Link>
   );
 }
@@ -25,8 +51,15 @@ const STATUS_COLORS: Record<string, string> = {
   closed: 'default', failed: 'red', blocked: 'volcano',
 };
 
+const STATUS_LABELS: Record<string, string> = {
+  open: 'Connected', connected: 'Connected', qr: 'Waiting for scan',
+  connecting: 'Connecting…', closed: 'Not connected',
+  queued: 'Queued', sending: 'Sending', sent: 'Sent',
+  failed: 'Failed', blocked: 'Blocked',
+};
+
 export function StatusTag({ status }: { status: string }) {
-  return <Tag color={STATUS_COLORS[status] ?? 'default'}>{status}</Tag>;
+  return <Tag color={STATUS_COLORS[status] ?? 'default'}>{STATUS_LABELS[status] ?? status}</Tag>;
 }
 
 export function formatDate(value?: string | null): string {

@@ -22,10 +22,11 @@ const AdminOverviewPage = lazy(() => adm().then((m) => ({ default: m.AdminOvervi
 const AdminCustomersPage = lazy(() => adm().then((m) => ({ default: m.AdminCustomersPage })));
 import './index.css';
 
-function NotFound() {
+function NotFound({ to = '/', label = 'Go to Wapix home' }: { to?: string; label?: string }) {
   return (
     <Result status="404" title="Page not found"
-      extra={<Button type="primary"><Link to="/">Go to Wapix home</Link></Button>} />
+      subTitle="This page doesn't exist or may have moved."
+      extra={<Button type="primary"><Link to={to}>{label}</Link></Button>} />
   );
 }
 
@@ -37,12 +38,21 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           colorPrimary: '#5b00e6',
           colorLink: '#5b00e6',
           colorWarning: '#f5a800',
+          // AntD defaults (0.45 / 0.25 alpha) fail WCAG AA contrast for
+          // small secondary text and placeholders on white.
+          colorTextSecondary: 'rgba(0, 0, 0, 0.65)',
+          colorTextDescription: 'rgba(0, 0, 0, 0.65)',
+          colorTextPlaceholder: 'rgba(0, 0, 0, 0.55)',
+          controlHeight: 36,
           borderRadius: 8,
           fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif",
         },
         components: {
           Button: { primaryShadow: 'none' },
-          Layout: { headerBg: '#ffffff', siderBg: '#ffffff' },
+          // No siderBg override: it forced the dark admin sider white,
+          // leaving only the menu strip dark. Light sider stays white
+          // via AntD's lightSiderBg default.
+          Layout: { headerBg: '#ffffff' },
         },
       }}
     >
@@ -62,11 +72,13 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               <Route path="messages" element={<MessagesPage />} />
               <Route path="webhook" element={<WebhookPage />} />
               <Route path="plans" element={<PlansPage />} />
+              <Route path="*" element={<NotFound to="/app" label="Go to my dashboard" />} />
             </Route>
 
             <Route path="/admin" element={<ProtectedRoute><AdminLayout /></ProtectedRoute>}>
               <Route index element={<AdminOverviewPage />} />
               <Route path="customers" element={<AdminCustomersPage />} />
+              <Route path="*" element={<NotFound to="/admin" label="Go to admin panel" />} />
             </Route>
 
             <Route path="*" element={<NotFound />} />

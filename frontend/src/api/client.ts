@@ -51,14 +51,23 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${API_URL}${path}`, { ...options, headers });
-  } catch {
-    throw new ApiError(0, `Cannot reach the Wapix server at ${API_URL}. Is the backend running?`);
+  } catch (err) {
+    console.error('Wapix API unreachable:', API_URL, err);
+    throw new ApiError(0, 'Cannot reach Wapix right now. Check your internet connection and try again.');
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith('/api/auth/')) {
       localStorage.removeItem(TOKEN_KEY);
-      if (!window.location.pathname.startsWith('/login')) window.location.href = '/login';
+      if (!window.location.pathname.startsWith('/login')) {
+        sessionStorage.setItem('wapix_expired', '1');
+        sessionStorage.setItem('wapix_from', window.location.pathname);
+        window.location.href = '/login';
+      }
+    }
+    if (res.status >= 500) {
+      console.error('Wapix API server error:', res.status, data?.error);
+      throw new ApiError(res.status, 'Something went wrong on our side. Please try again.');
     }
     throw new ApiError(res.status, data?.error ?? `Request failed (${res.status})`);
   }
