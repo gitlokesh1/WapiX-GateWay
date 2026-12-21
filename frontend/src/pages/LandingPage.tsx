@@ -39,23 +39,18 @@ const faqLabel = (text: string) => (
   <span style={{ fontSize: 15, fontWeight: 500 }}>{text}</span>
 );
 
-const FAQS = [
-  { key: '1', label: faqLabel('What is Wapix?'),
-    children: 'Wapix is a WhatsApp gateway. You connect your own WhatsApp number by scanning a QR code, get an API key, and then your software can send messages and receive replies through a simple API.' },
-  { key: '2', label: faqLabel('Can I send messages to anyone?'),
-    children: 'No — and you should not. Wapix is for opt-in messaging only: order updates, OTP-style alerts, appointment reminders, and replies to people who messaged you first or gave permission. Cold bulk / spam messaging is not allowed and can get your number banned by WhatsApp.' },
-  { key: '3', label: faqLabel('Will my number never get banned?'),
-    children: 'Nobody can honestly promise that. Wapix uses rate limiting, warm-up, and health monitoring to reduce risk, but WhatsApp can still restrict numbers that break its rules. Send only to people who expect your message.' },
-  { key: '4', label: faqLabel('How do replies work?'),
-    children: 'Set a webhook URL in your dashboard. When a customer replies, Wapix sends a signed POST request to your server so your app can respond or save the conversation.' },
-  { key: '5', label: faqLabel('How do I upgrade my plan?'),
-    children: 'Online payments are coming soon. Until then, contact us and we will upgrade your account manually.' },
-];
+const FAQ_KEYS = [
+  ['faq1q', 'faq1a'],
+  ['faq2q', 'faq2a'],
+  ['faq3q', 'faq3a'],
+  ['faq4q', 'faq4a'],
+  ['faq5q', 'faq5a'],
+] as const;
 
-// Animated logo (WebP, loop count = 1: plays once per page load/refresh,
-// then holds the final frame). Memoized with a stable src so re-renders and
-// language switches never restart the animation. Reduced-motion users get
-// the static poster (final frame) instead.
+// Animated logo (transparent WebP, loop count = 1: plays once per page
+// load/refresh, then holds the final frame). Memoized with a stable src so
+// re-renders and language switches never restart the animation.
+// Reduced-motion users get the static poster (final frame) instead.
 const HeroLogo = memo(function HeroLogo({ alt }: { alt: string }) {
   const [reduced] = useState(
     () => typeof window !== 'undefined'
@@ -73,12 +68,8 @@ const HeroLogo = memo(function HeroLogo({ alt }: { alt: string }) {
         height: 'auto',
         aspectRatio: '640 / 276',
         display: 'block',
-        borderRadius: 20,
-        // Soft shadow + light card edge so the animation's light
-        // background sits intentionally on the lavender hero.
-        boxShadow: '0 10px 36px rgba(91, 0, 230, 0.14)',
-        border: '1px solid rgba(91, 0, 230, 0.10)',
-        background: '#f4f4f4',
+        // Transparent animation: the logo floats directly on the hero
+        // background — no card border, shadow, or box behind it.
       }}
     />
   );
@@ -249,7 +240,7 @@ export default function LandingPage() {
 
         <section style={{ maxWidth: 820, margin: '0 auto', padding: `48px ${SECTION_PAD} 64px` }}>
           <Title level={2} style={{ textAlign: 'center' }}>{t('questions')}</Title>
-          <Collapse items={FAQS} />
+          <Collapse items={FAQ_KEYS.map(([q, a], i) => ({ key: String(i + 1), label: faqLabel(t(q)), children: t(a) }))} />
           <div style={{ textAlign: 'center', marginTop: 40 }}>
             <Title level={3}>{t('readyConnect')}</Title>
             <Button type="primary" size="large" style={{ ...TAP, maxWidth: '100%' }}

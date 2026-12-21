@@ -67,7 +67,7 @@ export function OverviewPage() {
         <Col xs={12} lg={6}>
           <Card loading={usage.loading} style={{ height: '100%' }}>
             <Statistic title={t('currentPlan')} valueStyle={{ overflowWrap: 'anywhere' }} value={usage.data?.plan ?? '—'} />
-            <Link to="/app/plans">View plans</Link>
+            <Link to="/app/plans">{t('viewPlans')}</Link>
           </Card>
         </Col>
         <Col xs={12} lg={6}>
@@ -92,7 +92,7 @@ export function OverviewPage() {
               </Space>
             )} />
             <Link to="/app/connect">
-              {session.data?.status === 'open' ? 'Manage connection' : 'Connect your number'}
+              {session.data?.status === 'open' ? t('manageConnection') : t('connectYourNumber')}
             </Link>
             {session.data?.canRestart && session.data.status !== 'open' && (
               <div style={{ marginTop: 8 }}>
@@ -107,10 +107,10 @@ export function OverviewPage() {
       </Row>
       <Card style={{ marginTop: 16 }} title={t('quickStart')}>
         <ol style={{ marginBottom: 0, paddingLeft: 20, lineHeight: 2 }}>
-          <li><Link to="/app/connect">Connect your WhatsApp number</Link> by scanning the QR code.</li>
-          <li><Link to="/app/api-keys">Create an API key</Link> and save it safely.</li>
-          <li><Link to="/app/send">Send a test message</Link> to an opted-in number.</li>
-          <li>Set a <Link to="/app/webhook">webhook</Link> to receive customer replies.</li>
+          <li><Link to="/app/connect">{t('qs1')}</Link></li>
+          <li><Link to="/app/api-keys">{t('qs2')}</Link></li>
+          <li><Link to="/app/send">{t('qs3')}</Link></li>
+          <li><Link to="/app/webhook">{t('qs4')}</Link></li>
         </ol>
       </Card>
     </>
@@ -160,9 +160,7 @@ export function ConnectPage() {
       // QR often arrives a few seconds after this POST returns — keep polling.
       setPollUntil(Date.now() + 30000);
       if (res.status === 'closed' && !res.qrDataUrl) {
-        setError('Could not start the WhatsApp connection yet. Wait a few seconds — '
-          + 'this page keeps checking. If no QR appears, tap Connect again. '
-          + 'If it keeps failing, contact Wapix support.');
+        setError(t('connectStartFailed'));
       }
     } catch (err: any) { setError(err.message); }
     finally { setBusy(false); }
@@ -171,7 +169,7 @@ export function ConnectPage() {
   const getPairingCode = async () => {
     const digits = pairPhone.replace(/\D/g, '');
     if (digits.length < 10 || digits.length > 15 || digits.startsWith('0')) {
-      setPairError('Number country code ke saath dalo, jaise 919999999999 (India ke liye 91 se shuru).');
+      setPairError(t('pairNumberHint'));
       return;
     }
     setPairBusy(true); setPairError(null); setPairCode(null);
@@ -188,7 +186,7 @@ export function ConnectPage() {
     if (!pairCode) return;
     try {
       await navigator.clipboard.writeText(pairCode.replace('-', ''));
-      message.success('Pairing code copied.');
+      message.success(t('pairingCopied'));
     } catch { message.error(t('errCopy')); }
   };
 
@@ -207,7 +205,7 @@ export function ConnectPage() {
     setBusy(true); setError(null);
     try {
       await api.sessionDisconnect(logout);
-      message.success(logout ? 'Logged out. You will need to scan QR again.' : 'Disconnected.');
+      message.success(logout ? t('loggedOutMsg') : t('disconnectedMsg'));
       await refresh();
     } catch (err: any) { setError(err.message); }
     finally { setBusy(false); }
@@ -220,10 +218,10 @@ export function ConnectPage() {
       <Card>
         <Space direction="vertical" size="large" style={{ width: '100%' }}>
           <Space wrap>
-            <Text strong>Status:</Text>
+            <Text strong>{t('statusLabel')}</Text>
             {loading && !status ? <Spin size="small" />
               : <StatusTag status={status?.status ?? 'closed'} />}
-            {status?.phone && <Text>Number: {status.phone}</Text>}
+            {status?.phone && <Text>{t('numberLabel', { phone: status.phone })}</Text>}
             <Button icon={<ReloadOutlined />} loading={loading} disabled={busy}
               onClick={() => { setLoading(true); refresh(); }}>{t('refresh')}</Button>
           </Space>
@@ -231,13 +229,13 @@ export function ConnectPage() {
           {status?.status === 'open' ? (
             <>
               <Alert type="success" showIcon
-                message="Your WhatsApp number is connected. You can now send messages via API." />
+                message={t('connectedAlert')} />
               <Space wrap>
-                <Button danger loading={busy} onClick={() => disconnect(false)}>Disconnect</Button>
-                <Popconfirm title="Logout this number? QR scan will be needed again."
+                <Button danger loading={busy} onClick={() => disconnect(false)}>{t('disconnect')}</Button>
+                <Popconfirm title={t('logoutConfirm')} okText={t('logoutNumber')} cancelText={t('cancel')}
                   placement="topRight" overlayStyle={{ maxWidth: 'calc(100vw - 32px)' }}
                   onConfirm={() => disconnect(true)}>
-                  <Button danger type="primary" loading={busy}>Logout number</Button>
+                  <Button danger type="primary" loading={busy}>{t('logoutNumber')}</Button>
                 </Popconfirm>
               </Space>
             </>
@@ -257,48 +255,46 @@ export function ConnectPage() {
               items={[
                 {
                   key: 'qr',
-                  label: 'QR Code',
+                  label: t('qrTab'),
                   children: (
                     <Space direction="vertical" size="large" style={{ width: '100%' }}>
                       <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-                        Tap Connect, then on your phone open WhatsApp → Settings → Linked devices →
-                        Link a device, and scan the QR code.
+                        {t('qrHelp')}
                       </Paragraph>
                       {status?.qrDataUrl ? (
                         <div style={{ textAlign: 'center' }}>
-                          <img src={status.qrDataUrl} alt="WhatsApp QR code"
+                          <img src={status.qrDataUrl} alt={t('qrAlt')}
                             style={{ width: 280, maxWidth: '100%', height: 'auto', border: '1px solid #f0f0f0', borderRadius: 8 }} />
                           <Paragraph type="secondary">
-                            QR expires soon{status.qrExpiresAt ? ` (${formatDate(status.qrExpiresAt)})` : ''}.
-                            This page refreshes automatically.
+                            {status.qrExpiresAt
+                              ? t('qrExpiresAt', { date: formatDate(status.qrExpiresAt) })
+                              : t('qrExpiresSoon')}
                           </Paragraph>
                         </div>
                       ) : status?.status === 'connecting' ? (
-                        <div style={{ textAlign: 'center', padding: 24 }}><Spin tip="Preparing QR code..." /></div>
+                        <div style={{ textAlign: 'center', padding: 24 }}><Spin tip={t('preparingQr')} /></div>
                       ) : null}
                       <Button type="primary" size="large" loading={busy} disabled={loading && !status}
                         style={{ minHeight: 44 }} onClick={connect}>
-                        {status?.qrDataUrl ? 'Get new QR code' : 'Connect WhatsApp'}
+                        {status?.qrDataUrl ? t('getNewQr') : t('connectWhatsApp')}
                       </Button>
                     </Space>
                   ),
                 },
                 {
                   key: 'pairing',
-                  label: 'Pairing Code',
+                  label: t('pairingTab'),
                   children: (
                     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
                       <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-                        QR scan nahi kar sakte? Apna WhatsApp number country code ke saath dalo,
-                        ek 8-digit code milega. Phir phone par WhatsApp → Settings → Linked devices →
-                        Link a device → <b>Link with phone number instead</b> par woh code dal do.
+                        {t('pairingHelp')}
                       </Paragraph>
                       {pairError && <Alert type="error" showIcon message={pairError} />}
                       <Space.Compact style={{ width: '100%', maxWidth: 480 }}>
                         <Input
                           size="large" inputMode="tel" autoComplete="tel"
                           placeholder="919999999999"
-                          aria-label="WhatsApp number with country code"
+                          aria-label={t('pairNumberAria')}
                           value={pairPhone}
                           onChange={(e) => setPairPhone(e.target.value)}
                           onPressEnter={getPairingCode}
@@ -306,22 +302,21 @@ export function ConnectPage() {
                         />
                         <Button type="primary" size="large" loading={pairBusy}
                           style={{ minHeight: 44 }} onClick={getPairingCode}>
-                          Get pairing code
+                          {t('getPairingCode')}
                         </Button>
                       </Space.Compact>
-                      <Text type="secondary">Example: India ka number 9999999999 hai to 919999999999 likho.</Text>
+                      <Text type="secondary">{t('exampleIndia')}</Text>
                       {pairCode && (
                         <div style={{ textAlign: 'center', padding: '16px 8px', border: '1px solid #f0f0f0', borderRadius: 8 }}>
                           <div style={{ fontSize: 40, fontWeight: 700, letterSpacing: 4, color: '#5b00e6', overflowWrap: 'anywhere' }}>
                             {pairCode}
                           </div>
                           <Paragraph type="secondary" style={{ marginBottom: 8 }}>
-                            Ye code WhatsApp mein dalo. Page khud check karta rahega — link hote hi
-                            upar Connected dikh jayega. Code kaam na kare to 30 second baad naya code lo.
+                            {t('pairCodeHelp')}
                           </Paragraph>
                           <Button icon={<CopyOutlined />} size="large" style={{ minHeight: 44 }}
                             onClick={copyPairCode}>
-                            Copy code
+                            {t('copyCode')}
                           </Button>
                         </div>
                       )}
@@ -341,14 +336,14 @@ export function ConnectPage() {
 export function ApiKeysPage() {
   const { t, lang } = useLang();
   const keys = useLoad<{ apiKeys: ApiKeyRow[] }>(() => api.listApiKeys());
-  const [name, setName] = useState('Default');
+  const [name, setName] = useState(() => t('defaultKeyName'));
   const [busy, setBusy] = useState(false);
   const [newKey, setNewKey] = useState<string | null>(null);
 
   const create = async () => {
     setBusy(true);
     try {
-      const res = await api.createApiKey(name.trim() || 'Default');
+      const res = await api.createApiKey(name.trim() || t('defaultKeyName'));
       setNewKey(res.apiKey);
       await keys.reload();
     } catch (err: any) { message.error(err.message); }
@@ -359,8 +354,7 @@ export function ApiKeysPage() {
     <>
       <Title level={3}>{t('apiKeys')}</Title>
       <Paragraph type="secondary">
-        Use a key in the <Text code>x-api-key</Text> header when calling the Wapix API.
-        The full key is shown only once.
+        {t('apiKeyHelp1')} <Text code>x-api-key</Text> {t('apiKeyHelp2')}
       </Paragraph>
       {keys.error && <Alert type="error" showIcon message={keys.error} style={{ marginBottom: 16 }}
         action={<Button size="small" onClick={keys.reload}>{t('retry')}</Button>} />}
@@ -368,53 +362,53 @@ export function ApiKeysPage() {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           <Input value={name} onChange={(e) => setName(e.target.value)}
             onPressEnter={create}
-            placeholder="Key name, e.g. Website" maxLength={80}
+            placeholder={t('keyNamePlaceholder')} maxLength={80}
             style={{ flex: '1 1 220px', maxWidth: 360 }} />
           <Button type="primary" loading={busy} onClick={create}>{t('createApiKey')}</Button>
         </div>
       </Card>
       <Table rowKey="id" loading={keys.loading} dataSource={keys.data?.apiKeys ?? []}
         pagination={false} scroll={{ x: 760 }}
-        locale={{ emptyText: <Empty description="No API keys yet — create one above to start using the API." /> }}
+        locale={{ emptyText: <Empty description={t('noApiKeys')} /> }}
         columns={[
-          { title: 'Name', dataIndex: 'name', width: 220, ellipsis: true },
-          { title: 'Prefix', dataIndex: 'prefix', width: 120,
+          { title: t('colName'), dataIndex: 'name', width: 220, ellipsis: true },
+          { title: t('colPrefix'), dataIndex: 'prefix', width: 120,
             render: (v: string) => <Text code style={{ whiteSpace: 'nowrap' }}>{v}…</Text> },
-          { title: 'Created', dataIndex: 'created_at', width: 180, responsive: ['md'], render: formatDate },
-          { title: 'Last used', dataIndex: 'last_used_at', width: 180, render: formatDate },
-          { title: 'Status', dataIndex: 'revoked_at', width: 100,
-            render: (v: string | null) => v ? <Tag color="red">revoked</Tag> : <Tag color="green">active</Tag> },
-          { title: 'Action', width: 110, render: (_: unknown, row: ApiKeyRow) => row.revoked_at ? null : (
+          { title: t('colCreated'), dataIndex: 'created_at', width: 180, responsive: ['md'], render: formatDate },
+          { title: t('colLastUsed'), dataIndex: 'last_used_at', width: 180, render: formatDate },
+          { title: t('colStatus'), dataIndex: 'revoked_at', width: 100,
+            render: (v: string | null) => v ? <Tag color="red">{t('tagRevoked')}</Tag> : <Tag color="green">{t('tagActive')}</Tag> },
+          { title: t('colAction'), width: 110, render: (_: unknown, row: ApiKeyRow) => row.revoked_at ? null : (
             <Button danger size="small" icon={<DeleteOutlined />} onClick={() => {
               Modal.confirm({
-                title: 'Revoke this key?',
-                content: 'Apps using it will stop working immediately.',
-                okText: 'Revoke', okButtonProps: { danger: true },
+                title: t('revokeConfirmTitle'),
+                content: t('revokeConfirmBody'),
+                okText: t('revoke'), cancelText: t('cancel'), okButtonProps: { danger: true },
                 onOk: async () => {
-                  try { await api.revokeApiKey(row.id); message.success('Key revoked'); keys.reload(); }
+                  try { await api.revokeApiKey(row.id); message.success(t('keyRevoked')); keys.reload(); }
                   catch (err: any) { message.error(err.message); }
                 },
               });
-            }}>Revoke</Button>
+            }}>{t('revoke')}</Button>
           ) },
         ]} />
       <Modal open={Boolean(newKey)} title={t('saveApiKey')} footer={null}
         closable={false} maskClosable={false}>
         <Alert type="warning" showIcon style={{ marginBottom: 16 }}
-          message="This key will not be shown again. Copy it and store it safely." />
+          message={t('keyNotShownAgain')} />
         <Space.Compact style={{ width: '100%' }}>
           <Input readOnly value={newKey ?? ''} onFocus={(e) => e.target.select()} />
           <Button icon={<CopyOutlined />} onClick={async () => {
             try {
               await navigator.clipboard.writeText(newKey ?? '');
-              message.success('API key copied');
+              message.success(t('apiKeyCopied'));
             } catch {
               message.error(t('errCopy'));
             }
-          }}>Copy</Button>
+          }}>{t('copy')}</Button>
         </Space.Compact>
         <Button type="primary" block style={{ marginTop: 16 }} onClick={() => setNewKey(null)}>
-          I have saved it
+          {t('iSavedIt')}
         </Button>
       </Modal>
     </>
@@ -431,44 +425,43 @@ export function SendMessagePage() {
     <>
       <Title level={3}>{t('sendTest')}</Title>
       <Paragraph type="secondary">
-        Your WhatsApp number must be <Link to="/app/connect">connected</Link> first.
-        Send only to people who opted in or messaged you first.
+        {t('sendHelp1')} <Link to="/app/connect">{t('sendHelpConnected')}</Link> {t('sendHelp2')}
       </Paragraph>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
-        action={notConnected ? <Link to="/app/connect">Connect now</Link> : undefined} />}
+        action={notConnected ? <Link to="/app/connect">{t('connectNow')}</Link> : undefined} />}
       {result && (
         <Alert type="success" showIcon style={{ marginBottom: 16 }} message={result}
-          action={<Link to="/app/messages">View messages</Link>} />
+          action={<Link to="/app/messages">{t('viewMessages')}</Link>} />
       )}
       <Card style={{ maxWidth: 640 }}>
         <Form layout="vertical" onFinish={async (values) => {
           setBusy(true); setError(null); setResult(null); setNotConnected(false);
           try {
             const res = await api.sendMessage(values.to, values.text);
-            setResult(`Message queued (ID: ${res.messageId}). Status will update in Messages.`);
+            setResult(t('messageQueued', { id: res.messageId }));
           } catch (err: any) {
             if (err.status === 409) {
               setNotConnected(true);
-              setError('Your WhatsApp number is not connected yet. Connect it first, then send.');
+              setError(t('notConnectedYet'));
             } else setError(err.message);
           }
           finally { setBusy(false); }
         }}>
-          <Form.Item name="to" label="Phone number with country code"
+          <Form.Item name="to" label={t('phoneWithCode')}
             rules={[
-              { required: true, message: 'Enter number, e.g. 919999999999' },
-              { pattern: /^\+?[0-9]{7,15}$/, message: 'Digits only with country code, e.g. 919999999999' },
+              { required: true, message: t('enterNumberExample') },
+              { pattern: /^\+?[0-9]{7,15}$/, message: t('digitsOnlyExample') },
             ]}>
             <Input placeholder="919999999999" inputMode="tel" autoComplete="tel" />
           </Form.Item>
-          <Form.Item name="text" label="Message"
-            rules={[{ required: true, message: 'Write a message' }, { max: 4096 }]}>
-            <Input.TextArea rows={4} placeholder="Hello! Your order is shipped." />
+          <Form.Item name="text" label={t('messageLabel')}
+            rules={[{ required: true, message: t('writeMessage') }, { max: 4096 }]}>
+            <Input.TextArea rows={4} placeholder={t('messagePlaceholder')} />
           </Form.Item>
           <Form.Item name="optIn" valuePropName="checked"
             rules={[{ validator: (_r, v) => v ? Promise.resolve()
-              : Promise.reject(new Error('Please confirm the recipient opted in')) }]}>
-            <Checkbox>This person opted in or messaged us first</Checkbox>
+              : Promise.reject(new Error(t('confirmOptIn'))) }]}>
+            <Checkbox>{t('optedInCheckbox')}</Checkbox>
           </Form.Item>
           <Button type="primary" htmlType="submit" loading={busy}>{t('sendMessage')}</Button>
         </Form>
@@ -504,18 +497,18 @@ export function MessagesPage() {
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
         action={<Button size="small" onClick={reload}>{t('retry')}</Button>} />}
       <Space style={{ marginBottom: 16 }} wrap>
-        <Select allowClear placeholder="All statuses" style={{ width: 180 }} value={status}
+        <Select allowClear placeholder={t('allStatuses')} style={{ width: 180 }} value={status}
           onChange={(v) => { setStatus(v); setPage(1); }}
           options={['queued', 'sending', 'sent', 'failed', 'blocked']
-            .map((s) => ({ value: s, label: s }))} />
+            .map((s) => ({ value: s, label: t({ queued: 'stQueued', sending: 'stSending', sent: 'stSent', failed: 'stFailed', blocked: 'stBlocked' }[s] ?? s) }))} />
         <Button icon={<ReloadOutlined />} onClick={reload}>{t('refresh')}</Button>
       </Space>
       <Table rowKey="id" loading={loading} dataSource={data?.messages ?? []} scroll={{ x: 820 }}
         locale={{ emptyText: (
           <Empty description={status
-            ? `No ${status} messages.`
-            : 'No messages yet. Send your first test message.'}>
-            {!status && <Link to="/app/send"><Button type="primary">Send a test message</Button></Link>}
+            ? t('noStatusMessages', { status: t({ queued: 'stQueued', sending: 'stSending', sent: 'stSent', failed: 'stFailed', blocked: 'stBlocked' }[status] ?? status) })
+            : t('noMessagesYet')}>
+            {!status && <Link to="/app/send"><Button type="primary">{t('sendTest')}</Button></Link>}
           </Empty>
         ) }}
         pagination={{
@@ -524,27 +517,27 @@ export function MessagesPage() {
           onChange: (p, ps) => { setPage(p); setPageSize(ps); },
         }}
         columns={[
-          { title: 'To', dataIndex: 'recipient', width: 150 },
-          { title: 'Message', dataIndex: 'text', width: 320, ellipsis: true },
-          { title: 'Status', dataIndex: 'status', width: 110,
+          { title: t('colTo'), dataIndex: 'recipient', width: 150 },
+          { title: t('colMessage'), dataIndex: 'text', width: 320, ellipsis: true },
+          { title: t('colStatus'), dataIndex: 'status', width: 110,
             render: (v: string) => <StatusTag status={v} /> },
-          { title: 'Attempts', dataIndex: 'attempts', width: 90, responsive: ['md'] },
-          { title: 'Error', dataIndex: 'error', width: 300,
+          { title: t('colAttempts'), dataIndex: 'attempts', width: 90, responsive: ['md'] },
+          { title: t('colError'), dataIndex: 'error', width: 300,
             render: (v: string | null) => v ? (
               <Space direction="vertical" size={4} style={{ width: '100%' }}>
                 <span style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>{localizeError(v, lang)}</span>
                 <Button size="small" icon={<CopyOutlined />}
                   style={{ minHeight: 44, minWidth: 44 }}
-                  aria-label="Copy full error"
+                  aria-label={t('copyFullError')}
                   onClick={async () => {
                     try {
-                      await navigator.clipboard.writeText(`${localizeError(v, lang)}\n\nOriginal: ${v}`);
+                      await navigator.clipboard.writeText(`${localizeError(v, lang)}\n\n${t('originalLabel')} ${v}`);
                       message.success(t('errorCopied'));
                     } catch {
                       // Clipboard blocked (insecure context/permission): select
                       // the text in a prompt-free way via a temporary textarea.
                       const ta = document.createElement('textarea');
-                      ta.value = `${localizeError(v, lang)}\n\nOriginal: ${v}`; ta.style.position = 'fixed'; ta.style.opacity = '0';
+                      ta.value = `${localizeError(v, lang)}\n\n${t('originalLabel')} ${v}`; ta.style.position = 'fixed'; ta.style.opacity = '0';
                       document.body.appendChild(ta); ta.select();
                       const ok = document.execCommand?.('copy');
                       ta.remove();
@@ -556,7 +549,7 @@ export function MessagesPage() {
                 </Button>
               </Space>
             ) : '—' },
-          { title: 'Created', dataIndex: 'created_at', width: 180, responsive: ['md'], render: formatDate },
+          { title: t('colCreated'), dataIndex: 'created_at', width: 180, responsive: ['md'], render: formatDate },
         ]} />
     </>
   );
@@ -573,21 +566,20 @@ export function WebhookPage() {
     <>
       <Title level={3}>{t('webhook')}</Title>
       <Paragraph type="secondary">
-        When a customer replies on WhatsApp, Wapix sends a signed POST request to your URL.
-        Verify the <Text code style={{ whiteSpace: 'nowrap' }}>x-gateway-signature</Text> header
-        (<Text code style={{ whiteSpace: 'nowrap' }}>sha256=HMAC_SHA256(secret, raw body)</Text>) on your server.
+        {t('webhookHelp1')} <Text code style={{ whiteSpace: 'nowrap' }}>x-gateway-signature</Text>{' '}
+        (<Text code style={{ whiteSpace: 'nowrap' }}>sha256=HMAC_SHA256(secret, raw body)</Text>) {t('webhookHelp2')}
       </Paragraph>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
       {savedSecret && (
         <Alert type="success" showIcon style={{ marginBottom: 16 }}
-          message="Webhook saved. Save this secret now — it is shown only once:"
+          message={t('webhookSavedSecret')}
           description={<Text code copyable style={{ wordBreak: 'break-all' }}>{savedSecret}</Text>} />
       )}
       <Card style={{ maxWidth: 640 }}>
         <Paragraph>
-          Current webhook: {tenant?.webhook_url
+          {t('currentWebhook')} {tenant?.webhook_url
             ? <Text code style={{ wordBreak: 'break-all' }}>{tenant.webhook_url}</Text>
-            : <Text type="secondary">not set</Text>}
+            : <Text type="secondary">{t('notSet')}</Text>}
         </Paragraph>
         <Form layout="vertical" onFinish={async (values) => {
           setBusy(true); setError(null); setSavedSecret(null);
@@ -598,25 +590,25 @@ export function WebhookPage() {
           } catch (err: any) { setError(err.message); }
           finally { setBusy(false); }
         }}>
-          <Form.Item name="url" label="Webhook URL"
+          <Form.Item name="url" label={t('webhookUrlLabel')}
             rules={[
-              { required: true, type: 'url', message: 'Enter a valid https URL' },
-              { pattern: /^https:\/\//, message: 'URL must start with https://' },
+              { required: true, type: 'url', message: t('validHttpsUrl') },
+              { pattern: /^https:\/\//, message: t('errWebhookHttps') },
             ]}>
             <Input placeholder="https://your-app.example.com/webhook" />
           </Form.Item>
-          <Form.Item name="secret" label="Secret (optional — leave empty to auto-generate)">
-            <Input.Password placeholder="Auto-generated if empty" />
+          <Form.Item name="secret" label={t('secretLabel')}>
+            <Input.Password placeholder={t('secretPlaceholder')} />
           </Form.Item>
           <Space wrap>
             <Button type="primary" htmlType="submit" loading={busy}>{t('saveWebhook')}</Button>
             {tenant?.webhook_url && (
-              <Popconfirm title="Delete webhook? Replies will stop reaching your server."
+              <Popconfirm title={t('deleteWebhookConfirm')} okText={t('delete')} cancelText={t('cancel')}
                 placement="topRight" overlayStyle={{ maxWidth: 'calc(100vw - 32px)' }}
                 onConfirm={async () => {
                   try {
                     await api.deleteWebhook();
-                    message.success('Webhook deleted');
+                    message.success(t('webhookDeleted'));
                     setSavedSecret(null);
                     await refresh();
                   } catch (err: any) { message.error(err.message); }
@@ -644,7 +636,7 @@ export function PlansPage() {
       )}
       {usage.data && (
         <Alert type="info" showIcon style={{ marginBottom: 16 }}
-          message={`You are on the ${usage.data.plan} plan: ${usage.data.usedThisMonth.toLocaleString('en-IN')} / ${usage.data.monthlyLimit.toLocaleString('en-IN')} messages used this month.`} />
+          message={t('onPlan', { plan: usage.data.plan, used: usage.data.usedThisMonth.toLocaleString('en-IN'), limit: usage.data.monthlyLimit.toLocaleString('en-IN') })} />
       )}
       {plans.loading && !plans.data && (
         <div style={{ textAlign: 'center', padding: 32 }}><Spin /></div>
@@ -660,21 +652,21 @@ export function PlansPage() {
               }}>
                 <Space wrap>
                   <Title level={4} style={{ margin: 0 }}>{plan.name}</Title>
-                  {current && <Tag color="purple">Current plan</Tag>}
+                  {current && <Tag color="purple">{t('currentPlan')}</Tag>}
                 </Space>
                 <Title level={2} style={{ margin: '12px 0' }}>
                   {plan.price_inr === 0 ? '₹0' : `₹${plan.price_inr.toLocaleString('en-IN')}`}
-                  <Text type="secondary" style={{ fontSize: 14 }}> /month</Text>
+                  <Text type="secondary" style={{ fontSize: 14 }}> {t('perMonth')}</Text>
                 </Title>
                 <Paragraph>
-                  {plan.monthly_message_limit.toLocaleString('en-IN')} messages/month
+                  {plan.monthly_message_limit.toLocaleString('en-IN')} {t('messagesMonth')}
                 </Paragraph>
                 {current ? (
                   <Button block disabled>{t('yourPlan')}</Button>
                 ) : (
                   <Button block type="primary" onClick={() =>
-                    message.info('Online payments are coming soon — contact the Wapix team to upgrade manually.')}>
-                    Upgrade — coming soon
+                    message.info(t('upgradeComingSoonMsg'))}>
+                    {t('upgradeComingSoonBtn')}
                   </Button>
                 )}
               </Card>
@@ -684,8 +676,7 @@ export function PlansPage() {
       </Row>
       {!plans.error && (
         <Paragraph type="secondary" style={{ marginTop: 16 }}>
-          Online payments are not integrated yet, so upgrades cannot be bought here.
-          Contact the Wapix team to upgrade manually.
+          {t('paymentsNotIntegrated')}
         </Paragraph>
       )}
     </>

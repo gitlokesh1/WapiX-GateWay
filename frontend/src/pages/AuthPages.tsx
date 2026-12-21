@@ -116,7 +116,7 @@ export function RegisterPage() {
         <Form.Item name="businessName" label={t('businessName')}
           rules={[{ required: true, message: t('enterBusiness') }]}>
           <Input size="large" style={INPUT_STYLE} autoComplete="organization"
-            placeholder="My Shop" />
+            placeholder={t('businessPlaceholder')} />
         </Form.Item>
         <Form.Item name="email" label={t('email')}
           rules={[{ required: true, type: 'email', message: t('validEmail') }]}>

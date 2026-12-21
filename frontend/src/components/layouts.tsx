@@ -1,9 +1,9 @@
 import {
-  ApiOutlined, ControlOutlined, DashboardOutlined, EllipsisOutlined, HeartOutlined, KeyOutlined, LogoutOutlined, MenuOutlined,
+  ApiOutlined, ControlOutlined, DashboardOutlined, HeartOutlined, KeyOutlined, LogoutOutlined, MenuOutlined,
   MessageOutlined, QrcodeOutlined, SendOutlined, SettingOutlined, ShopOutlined,
   TeamOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
-import { Button, Dropdown, Layout, Menu, Result, Typography } from 'antd';
+import { Button, Layout, Menu, Result, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
@@ -50,6 +50,7 @@ function Shell({ admin, children }: { admin?: boolean; children: React.ReactNode
   const adminItems = [
     { key: '/admin', icon: <DashboardOutlined />, label: <Link to="/admin">{t('overview')}</Link> },
     { key: '/admin/customers', icon: <TeamOutlined />, label: <Link to="/admin/customers">{t('customers')}</Link> },
+    { key: '/admin/customer-health', icon: <HeartOutlined />, label: <Link to="/admin/customer-health">{t('customerHealth')}</Link> },
     { key: '/admin/middleware', icon: <ControlOutlined />, label: <Link to="/admin/middleware">{t('middlewareControl')}</Link> },
     { key: '/app', icon: <ThunderboltOutlined />, label: <Link to="/app">{t('customerDashboard')}</Link> },
   ];
@@ -115,25 +116,6 @@ function Shell({ admin, children }: { admin?: boolean; children: React.ReactNode
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             <LanguageSelector compact />
-            {admin && (
-              <Dropdown trigger={['click']} placement="bottomRight"
-                getPopupContainer={() => document.body}
-                menu={{ items: [
-                  { key: 'customer-health', icon: <HeartOutlined />, label: t('customerHealth'),
-                    style: { minHeight: 44, display: 'flex', alignItems: 'center' },
-                    onClick: () => navigate('/admin/customer-health') },
-                  { key: 'customers', icon: <TeamOutlined />, label: t('customers'),
-                    style: { minHeight: 44, display: 'flex', alignItems: 'center' },
-                    onClick: () => navigate('/admin/customers') },
-                  { key: 'middleware', icon: <ControlOutlined />, label: t('middlewareControl'),
-                    style: { minHeight: 44, display: 'flex', alignItems: 'center' },
-                    onClick: () => navigate('/admin/middleware') },
-                ] }}>
-                <Button type="text" aria-label="Admin menu"
-                  icon={<EllipsisOutlined style={{ fontSize: 24 }} />}
-                  style={{ minWidth: 44, minHeight: 44 }} />
-              </Dropdown>
-            )}
             <Typography.Text type="secondary" className="wapix-header-email" title={user?.email}>
               {user?.email}
             </Typography.Text>

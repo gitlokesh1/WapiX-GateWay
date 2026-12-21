@@ -2,6 +2,7 @@ import { Spin, Tag } from 'antd';
 import { Link, Navigate, useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { useAuth } from '../auth/AuthContext';
+import { useLang } from '../i18n';
 
 /**
  * Inline version of public/wapix-logo.svg, tightly cropped to the artwork.
@@ -12,8 +13,9 @@ import { useAuth } from '../auth/AuthContext';
  * `dark` renders the wordmark in white for dark surfaces (admin sider).
  */
 export function Logo({ height = 36, dark = false }: { height?: number; dark?: boolean }) {
+  const { t } = useLang();
   return (
-    <Link to="/" style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44, paddingBlock: 5 }} aria-label="Wapix home">
+    <Link to="/" style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44, paddingBlock: 5 }} aria-label={t('wapixHome')}>
       <svg className="wapix-logo-svg"
         viewBox="60 145 620 165"
         height={height}
@@ -51,15 +53,17 @@ const STATUS_COLORS: Record<string, string> = {
   closed: 'default', failed: 'red', blocked: 'volcano',
 };
 
-const STATUS_LABELS: Record<string, string> = {
-  open: 'Connected', connected: 'Connected', qr: 'Waiting for scan',
-  connecting: 'Connecting…', closed: 'Not connected',
-  queued: 'Queued', sending: 'Sending', sent: 'Sent',
-  failed: 'Failed', blocked: 'Blocked',
+const STATUS_LABEL_KEYS: Record<string, string> = {
+  open: 'stConnected', connected: 'stConnected', qr: 'stWaitingScan',
+  connecting: 'stConnecting', closed: 'stNotConnected',
+  queued: 'stQueued', sending: 'stSending', sent: 'stSent',
+  failed: 'stFailed', blocked: 'stBlocked',
 };
 
 export function StatusTag({ status }: { status: string }) {
-  return <Tag color={STATUS_COLORS[status] ?? 'default'}>{STATUS_LABELS[status] ?? status}</Tag>;
+  const { t } = useLang();
+  const key = STATUS_LABEL_KEYS[status];
+  return <Tag color={STATUS_COLORS[status] ?? 'default'}>{key ? t(key) : status}</Tag>;
 }
 
 export function formatDate(value?: string | null): string {

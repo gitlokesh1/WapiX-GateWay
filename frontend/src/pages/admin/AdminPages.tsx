@@ -106,7 +106,7 @@ export function AdminCustomersPage() {
     setSavingId(row.id);
     try {
       await api.adminSetPlan(row.id, plan);
-      message.success(`${row.name} moved to ${plan} plan`);
+      message.success(t('movedToPlan', { name: row.name, plan }));
       await reload();
     } catch (err: any) { message.error(err.message); }
     finally { setSavingId(null); }
@@ -116,7 +116,7 @@ export function AdminCustomersPage() {
     setSavingId(row.id);
     try {
       await api.adminSetDisabled(row.id, disabled);
-      message.success(disabled ? `${row.name} disabled` : `${row.name} enabled`);
+      message.success(t(disabled ? 'customerDisabledMsg' : 'customerEnabledMsg', { name: row.name }));
       await reload();
     } catch (err: any) { message.error(err.message); }
     finally { setSavingId(null); }
@@ -126,12 +126,12 @@ export function AdminCustomersPage() {
     <>
       <Title level={3}>{t('adminCustomers')}</Title>
       <Paragraph type="secondary">
-        Change a customer plan, or disable an account to block sending and WhatsApp connect.
+        {t('customersHelp')}
       </Paragraph>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
         action={<Button size="small" onClick={reload}>{t('retry')}</Button>} />}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
-        <Input placeholder="Search business or email" value={search}
+        <Input placeholder={t('searchBusinessEmail')} value={search}
           style={{ flex: '1 1 220px', maxWidth: 340, minWidth: 0 }}
           onChange={(e) => setSearch(e.target.value)}
           onPressEnter={() => { setAppliedSearch(search.trim()); setPage(1); }} />
@@ -142,11 +142,11 @@ export function AdminCustomersPage() {
       <Table rowKey="id" loading={loading} dataSource={rows} scroll={{ x: 1020 }}
         locale={{ emptyText: (
           <Empty description={appliedSearch
-            ? `No customers match "${appliedSearch}".`
-            : 'No customers yet.'}>
+            ? t('noCustomersMatch', { q: appliedSearch })
+            : t('noCustomers')}>
             {appliedSearch && (
               <Button onClick={() => { setSearch(''); setAppliedSearch(''); setPage(1); }}>
-                Clear search
+                {t('clearSearch')}
               </Button>
             )}
           </Empty>
@@ -156,15 +156,15 @@ export function AdminCustomersPage() {
           onChange: (p, ps) => { setPage(p); setPageSize(ps); },
         }}
         columns={[
-          { title: 'Business', dataIndex: 'name', width: 260,
+          { title: t('colBusiness'), dataIndex: 'name', width: 260,
             render: (v: string, row: AdminTenant) => (
               <Space direction="vertical" size={0}>
                 <Text strong style={{ overflowWrap: 'anywhere' }}>{v}</Text>
                 <Text type="secondary" style={{ overflowWrap: 'anywhere' }}>{row.owner_email}</Text>
-                {row.owner_role === 'admin' && <Tag color="gold">admin</Tag>}
+                {row.owner_role === 'admin' && <Tag color="gold">{t('adminTag')}</Tag>}
               </Space>
             ) },
-          { title: 'Plan', dataIndex: 'plan', width: 140, render: (_: string, row: AdminTenant) => (
+          { title: t('colPlan'), dataIndex: 'plan', width: 140, render: (_: string, row: AdminTenant) => (
             <Select value={row.plan} style={{ width: 120 }} loading={savingId === row.id}
               onChange={(plan) => changePlan(row, plan)}
               options={[
@@ -173,7 +173,7 @@ export function AdminCustomersPage() {
                 { value: 'pro', label: 'Pro' },
               ]} />
           ) },
-          { title: 'Usage this month', width: 190, render: (_: unknown, row: AdminTenant) => (
+          { title: t('usageThisMonth'), width: 190, render: (_: unknown, row: AdminTenant) => (
             <div style={{ minWidth: 140 }}>
               <Text>{row.used_this_month.toLocaleString('en-IN')} / {row.monthly_limit.toLocaleString('en-IN')}</Text>
               <Progress size="small"
@@ -186,10 +186,10 @@ export function AdminCustomersPage() {
               {row.session_phone && <Text type="secondary">{row.session_phone}</Text>}
             </Space>
           ) },
-          { title: 'Joined', dataIndex: 'created_at', width: 180, render: formatDate },
-          { title: 'Disabled', width: 110, render: (_: unknown, row: AdminTenant) => (
+          { title: t('colJoined'), dataIndex: 'created_at', width: 180, render: formatDate },
+          { title: t('colDisabled'), width: 110, render: (_: unknown, row: AdminTenant) => (
             <Switch checked={row.disabled} loading={savingId === row.id}
-              checkedChildren="off" unCheckedChildren="on"
+              checkedChildren={t('switchOff')} unCheckedChildren={t('switchOn')}
               onChange={(checked) => changeDisabled(row, checked)} />
           ) },
         ]} />
@@ -197,23 +197,12 @@ export function AdminCustomersPage() {
   );
 }
 
+// i18n keys, resolved with t() at render time.
 const PRESET_INFO: Record<MiddlewarePreset, { title: string; text: string }> = {
-  conservative: {
-    title: 'Conservative — sabse safe',
-    text: 'Slow speed, lamba delay, 10 din warm-up. Naye number ke liye best, ban risk sabse kam.',
-  },
-  moderate: {
-    title: 'Moderate — balanced (default)',
-    text: 'Na zyada slow, na zyada tez. Zyadaatar customers ke liye sahi hai.',
-  },
-  aggressive: {
-    title: 'Aggressive — tez',
-    text: 'Zyada message, kam delay. Purane, garam number par hi use karo, risk badhta hai.',
-  },
-  'high-volume': {
-    title: 'High-volume — sabse tez',
-    text: 'Bahut zyada message ke liye. Ban risk sabse zyada, sirf bharosemand number par.',
-  },
+  conservative: { title: 'presetConservativeTitle', text: 'presetConservativeText' },
+  moderate: { title: 'presetModerateTitle', text: 'presetModerateText' },
+  aggressive: { title: 'presetAggressiveTitle', text: 'presetAggressiveText' },
+  'high-volume': { title: 'presetHighVolumeTitle', text: 'presetHighVolumeText' },
 };
 
 const RISK_COLORS: Record<string, string> = {
@@ -243,7 +232,7 @@ export function AdminCustomerHealthPage() {
     setBusyId(row.tenantId);
     try {
       await api.adminMiddlewarePause(row.tenantId, !row.paused);
-      message.success(row.paused ? `${row.name} resume ho gaya` : `${row.name} pause ho gaya`);
+      message.success(t(row.paused ? 'resumeDone' : 'pauseDone', { name: row.name }));
       await reload();
     } catch (err: any) { message.error(err.message); }
     finally { setBusyId(null); }
@@ -254,8 +243,8 @@ export function AdminCustomerHealthPage() {
     try {
       await api.adminMiddlewareTenantPreset(row.tenantId, preset);
       message.success(preset
-        ? `${row.name} ab ${preset} preset par chalega (naye reconnect par)`
-        : `${row.name} ab global settings par chalega (naye reconnect par)`);
+        ? t('presetSetMsg', { name: row.name, preset })
+        : t('presetGlobalMsg', { name: row.name }));
       await reload();
     } catch (err: any) { message.error(err.message); }
     finally { setBusyId(null); }
@@ -279,7 +268,7 @@ export function AdminCustomerHealthPage() {
           key: 'pause-resume',
           style: itemStyle,
           icon: row.paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />,
-          label: row.paused ? 'Resume karo' : 'Pause karo',
+          label: row.paused ? t('resume') : t('pause'),
           disabled: !row.live,
           danger: !row.paused,
           onClick: () => togglePause(row),
@@ -287,13 +276,13 @@ export function AdminCustomerHealthPage() {
         { type: 'divider' },
         {
           key: 'preset-label', style: itemStyle, disabled: true,
-          label: <Text type="secondary">Customer preset (naye reconnect par)</Text>,
+          label: <Text type="secondary">{t('customerPresetMenu')}</Text>,
         },
-        presetItem(null, 'Global settings'),
-        presetItem('conservative', 'Conservative'),
-        presetItem('moderate', 'Moderate'),
-        presetItem('aggressive', 'Aggressive'),
-        presetItem('high-volume', 'High-volume'),
+        presetItem(null, t('globalSettings')),
+        presetItem('conservative', t('presetConservative')),
+        presetItem('moderate', t('presetModerate')),
+        presetItem('aggressive', t('presetAggressive')),
+        presetItem('high-volume', t('presetHighVolume')),
       ],
     };
   };
@@ -308,17 +297,16 @@ export function AdminCustomerHealthPage() {
         <Button icon={<ReloadOutlined />} onClick={reload} style={{ minHeight: 44 }}>{t('refresh')}</Button>
       </div>
       <Paragraph type="secondary">
-        Har customer ka WhatsApp status, ban risk, warm-up aur rate usage.
-        Har row ke 3-dot menu se Pause/Resume aur customer preset badal sakte ho.
+        {t('healthHelp')}
       </Paragraph>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
         action={<Button size="small" onClick={reload}>{t('retry')}</Button>} />}
       <Card>
         <Table rowKey="tenantId" loading={loading} dataSource={health} scroll={{ x: 1040 }}
           pagination={{ pageSize: 20, responsive: true }}
-          locale={{ emptyText: <Empty description="Abhi koi customer nahi hai." /> }}
+          locale={{ emptyText: <Empty description={t('noCustomers')} /> }}
           columns={[
-            { title: 'Customer', width: 230, render: (_: unknown, row: MiddlewareHealthRow) => (
+            { title: t('colCustomer'), width: 230, render: (_: unknown, row: MiddlewareHealthRow) => (
               <Space direction="vertical" size={0}>
                 <Text strong style={{ overflowWrap: 'anywhere' }}>{row.name}</Text>
                 <Text type="secondary" style={{ overflowWrap: 'anywhere' }}>{row.ownerEmail}</Text>
@@ -327,15 +315,15 @@ export function AdminCustomerHealthPage() {
             { title: 'WhatsApp', width: 150, render: (_: unknown, row: MiddlewareHealthRow) => (
               <Space direction="vertical" size={4}>
                 <StatusTag status={row.live ? row.status : row.storedStatus} />
-                {row.paused && <Tag color="red">Paused by admin</Tag>}
-                {!row.live && <Text type="secondary" style={{ fontSize: 12 }}>Live session nahi hai</Text>}
+                {row.paused && <Tag color="red">{t('pausedByAdmin')}</Tag>}
+                {!row.live && <Text type="secondary" style={{ fontSize: 12 }}>{t('noLiveSession')}</Text>}
               </Space>
             ) },
-            { title: 'Ban risk', width: 170, render: (_: unknown, row: MiddlewareHealthRow) => (
+            { title: t('colBanRisk'), width: 170, render: (_: unknown, row: MiddlewareHealthRow) => (
               row.risk ? (
                 <Space direction="vertical" size={0}>
                   <Tag color={RISK_COLORS[row.risk] ?? 'default'}>
-                    {row.risk}{row.riskScore !== null ? ` · score ${row.riskScore}` : ''}
+                    {t({ low: 'riskLow', medium: 'riskMedium', high: 'riskHigh', critical: 'riskCritical' }[row.risk] ?? row.risk)}{row.riskScore !== null ? ` · ${t('scoreLabel', { score: row.riskScore })}` : ''}
                   </Tag>
                   {row.riskReasons.slice(0, 2).map((r) => (
                     <Text key={r} type="secondary" style={{ fontSize: 12 }}>{r}</Text>
@@ -343,33 +331,35 @@ export function AdminCustomerHealthPage() {
                 </Space>
               ) : <Text type="secondary">—</Text>
             ) },
-            { title: 'Warm-up', width: 150, render: (_: unknown, row: MiddlewareHealthRow) => (
+            { title: t('colWarmUp'), width: 150, render: (_: unknown, row: MiddlewareHealthRow) => (
               row.warmUp ? (
                 <Text>
                   {row.warmUp.phase === 'graduated'
-                    ? 'Poora ho gaya'
-                    : `Din ${row.warmUp.day}/${row.warmUp.totalDays} · aaj ${row.warmUp.todaySent}/${row.warmUp.todayLimit}`}
+                    ? t('warmUpDone')
+                    : t('warmUpProgress', { day: row.warmUp.day, total: row.warmUp.totalDays, sent: row.warmUp.todaySent, limit: row.warmUp.todayLimit })}
                 </Text>
               ) : <Text type="secondary">—</Text>
             ) },
-            { title: 'Rate usage', width: 190, render: (_: unknown, row: MiddlewareHealthRow) => (
+            { title: t('colRateUsage'), width: 190, render: (_: unknown, row: MiddlewareHealthRow) => (
               row.rateLimiter ? (
                 <Text>
-                  {row.rateLimiter.lastMinute}/{row.rateLimiter.limits.perMinute} min ·{' '}
-                  {row.rateLimiter.lastHour}/{row.rateLimiter.limits.perHour} hr ·{' '}
-                  {row.rateLimiter.lastDay}/{row.rateLimiter.limits.perDay} din
+                  {t('rateUsageText', {
+                    min: row.rateLimiter.lastMinute, minLimit: row.rateLimiter.limits.perMinute,
+                    hour: row.rateLimiter.lastHour, hourLimit: row.rateLimiter.limits.perHour,
+                    day: row.rateLimiter.lastDay, dayLimit: row.rateLimiter.limits.perDay,
+                  })}
                 </Text>
               ) : <Text type="secondary">—</Text>
             ) },
-            { title: 'Customer preset', width: 150, render: (_: unknown, row: MiddlewareHealthRow) => (
+            { title: t('colCustomerPreset'), width: 150, render: (_: unknown, row: MiddlewareHealthRow) => (
               row.middlewarePreset
                 ? <Tag color="purple">{row.middlewarePreset}</Tag>
-                : <Text type="secondary">Global settings</Text>
+                : <Text type="secondary">{t('globalSettings')}</Text>
             ) },
             { title: '', width: 64, fixed: 'right', render: (_: unknown, row: MiddlewareHealthRow) => (
               <Dropdown menu={rowMenu(row)} trigger={['click']} placement="bottomRight"
                 getPopupContainer={() => document.body}>
-                <Button type="text" aria-label={`${row.name} ke actions`}
+                <Button type="text" aria-label={t('actionsFor', { name: row.name })}
                   icon={<EllipsisOutlined style={{ fontSize: 22 }} />}
                   loading={busyId === row.tenantId}
                   style={{ minWidth: 44, minHeight: 44 }} />
@@ -408,7 +398,7 @@ export function AdminMiddlewarePage() {
     try {
       const res = await api.adminSaveMiddleware(settings);
       setSettings(res.settings);
-      message.success('Middleware settings save ho gayi. Naye reconnect par lagegi.');
+      message.success(t('mwSaved'));
     } catch (err: any) { message.error(err.message); }
     finally { setSaving(false); }
   };
@@ -418,7 +408,7 @@ export function AdminMiddlewarePage() {
     try {
       const res = await api.adminResetMiddleware();
       setSettings(res.settings);
-      message.success('Default settings wapas aa gayi. Naye reconnect par lagegi.');
+      message.success(t('mwReset'));
     } catch (err: any) { message.error(err.message); }
     finally { setSaving(false); }
   };
@@ -433,7 +423,7 @@ export function AdminMiddlewarePage() {
         style={{ width: '100%', minHeight: 44 }}
         min={opts.min} max={opts.max} step={opts.step ?? 1}
         value={(settings?.[key] as number | null) ?? undefined}
-        placeholder={opts.nullable ? 'Preset ka value' : undefined}
+        placeholder={opts.nullable ? t('presetValuePlaceholder') : undefined}
         onChange={(v) => set(key, (v ?? (opts.nullable ? null : opts.min)) as never)}
       />
       {opts.hint && <Text type="secondary" style={{ fontSize: 12 }}>{opts.hint}</Text>}
@@ -467,16 +457,15 @@ export function AdminMiddlewarePage() {
         <Button icon={<ReloadOutlined />} onClick={reload} style={{ minHeight: 44 }}>{t('refresh')}</Button>
       </div>
       <Paragraph type="secondary">
-        Anti-ban middleware ki setting yahan se badlo. Middleware ka code nahi badalta,
-        sirf uski supported setting lagti hai.
+        {t('mwHelp')}
       </Paragraph>
       <Alert type="info" showIcon style={{ marginBottom: 16 }}
-        message="Setting naye reconnect par lagegi"
-        description="Jo customer abhi connected hai, uski setting tab badlegi jab woh dobara connect karega. Pause/Resume turant lagta hai." />
+        message={t('mwReconnectTitle')}
+        description={t('mwReconnectDesc')} />
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
         action={<Button size="small" onClick={reload}>{t('retry')}</Button>} />}
 
-      <Card title="Preset chuno" loading={loading} style={{ marginBottom: 16 }}>
+      <Card title={t('choosePreset')} loading={loading} style={{ marginBottom: 16 }}>
         <Radio.Group value={settings?.preset} style={{ width: '100%' }}
           onChange={(e) => set('preset', e.target.value)}>
           <Row gutter={[12, 12]}>
@@ -488,9 +477,9 @@ export function AdminMiddlewarePage() {
                   borderRadius: 8, padding: 12, margin: 0, minHeight: 44,
                 }}>
                   <span style={{ minWidth: 0 }}>
-                    <Text strong>{PRESET_INFO[name].title}</Text>
+                    <Text strong>{t(PRESET_INFO[name].title)}</Text>
                     <Paragraph type="secondary" style={{ margin: 0, fontSize: 13 }}>
-                      {PRESET_INFO[name].text}
+                      {t(PRESET_INFO[name].text)}
                     </Paragraph>
                   </span>
                 </Radio>
@@ -499,62 +488,58 @@ export function AdminMiddlewarePage() {
           </Row>
         </Radio.Group>
         <Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
-          Preset delay aur warm-up tay karta hai. Neeche wali limit alag se set hoti hai,
-          woh preset se upar rehti hai.
+          {t('presetNote')}
         </Paragraph>
       </Card>
 
-      <Card title="Message limit aur delay" loading={loading} style={{ marginBottom: 16 }}>
+      <Card title={t('limitsDelayTitle')} loading={loading} style={{ marginBottom: 16 }}>
         <Row gutter={[16, 16]}>
-          {numField('Max message / minute', 'maxPerMinute', { min: 1, max: 60 })}
-          {numField('Max message / hour', 'maxPerHour', { min: 1, max: 5000 })}
-          {numField('Max message / day', 'maxPerDay', { min: 1, max: 20000 })}
-          {numField('Min delay (ms)', 'minDelayMs', { min: 0, max: 60000, step: 100, nullable: true, hint: 'Khali = preset ka value' })}
-          {numField('Max delay (ms)', 'maxDelayMs', { min: 0, max: 120000, step: 100, nullable: true, hint: 'Khali = preset ka value' })}
-          {numField('Naye chat par extra delay (ms)', 'newChatDelayMs', { min: 0, max: 120000, step: 100, nullable: true, hint: 'Khali = preset ka value' })}
-          {numField('Ek jaise message ki limit', 'maxIdenticalMessages', { min: 1, max: 100, nullable: true, hint: 'Khali = preset ka value' })}
-          {numField('Burst allowance', 'burstAllowance', { min: 0, max: 100, nullable: true, hint: 'Khali = preset ka value' })}
+          {numField(t('maxPerMinute'), 'maxPerMinute', { min: 1, max: 60 })}
+          {numField(t('maxPerHour'), 'maxPerHour', { min: 1, max: 5000 })}
+          {numField(t('maxPerDay'), 'maxPerDay', { min: 1, max: 20000 })}
+          {numField(t('minDelay'), 'minDelayMs', { min: 0, max: 60000, step: 100, nullable: true, hint: t('emptyPresetHint') })}
+          {numField(t('maxDelay'), 'maxDelayMs', { min: 0, max: 120000, step: 100, nullable: true, hint: t('emptyPresetHint') })}
+          {numField(t('newChatDelay'), 'newChatDelayMs', { min: 0, max: 120000, step: 100, nullable: true, hint: t('emptyPresetHint') })}
+          {numField(t('identicalLimit'), 'maxIdenticalMessages', { min: 1, max: 100, nullable: true, hint: t('emptyPresetHint') })}
+          {numField(t('burstAllowance'), 'burstAllowance', { min: 0, max: 100, nullable: true, hint: t('emptyPresetHint') })}
           <Col xs={24} sm={12} lg={8}>
-            <Text strong style={{ display: 'block', marginBottom: 4 }}>Risk par auto-pause</Text>
+            <Text strong style={{ display: 'block', marginBottom: 4 }}>{t('autoPauseLabel')}</Text>
             <Select value={settings?.autoPauseAt} style={{ width: '100%', minHeight: 44 }}
               onChange={(v) => set('autoPauseAt', v)}
               options={[
-                { value: 'low', label: 'Low risk par hi rok do (sabse safe)' },
-                { value: 'medium', label: 'Medium risk par rok do' },
-                { value: 'high', label: 'High risk par rok do (default)' },
-                { value: 'critical', label: 'Sirf critical risk par rok do' },
+                { value: 'low', label: t('autoPauseLow') },
+                { value: 'medium', label: t('autoPauseMedium') },
+                { value: 'high', label: t('autoPauseHigh') },
+                { value: 'critical', label: t('autoPauseCritical') },
               ]} />
           </Col>
         </Row>
       </Card>
 
-      <Card title="Warm-up setting" loading={loading} style={{ marginBottom: 16 }}>
+      <Card title={t('warmUpSettingsTitle')} loading={loading} style={{ marginBottom: 16 }}>
         <Row gutter={[16, 16]}>
-          {numField('Warm-up din', 'warmupDays', { min: 0, max: 30, nullable: true, hint: 'Khali = preset ka value' })}
-          {numField('Pehle din ki limit', 'day1Limit', { min: 1, max: 1000, nullable: true, hint: 'Khali = preset ka value' })}
-          {numField('Roz badhne ka factor', 'growthFactor', { min: 1, max: 5, step: 0.1, nullable: true, hint: 'Khali = preset ka value' })}
-          {numField('Group message multiplier', 'groupMultiplier', { min: 0.1, max: 2, step: 0.1, nullable: true, hint: 'Khali = preset ka value' })}
+          {numField(t('warmUpDays'), 'warmupDays', { min: 0, max: 30, nullable: true, hint: t('emptyPresetHint') })}
+          {numField(t('day1Limit'), 'day1Limit', { min: 1, max: 1000, nullable: true, hint: t('emptyPresetHint') })}
+          {numField(t('growthFactor'), 'growthFactor', { min: 1, max: 5, step: 0.1, nullable: true, hint: t('emptyPresetHint') })}
+          {numField(t('groupMultiplier'), 'groupMultiplier', { min: 0.1, max: 2, step: 0.1, nullable: true, hint: t('emptyPresetHint') })}
         </Row>
       </Card>
 
-      <Card title="Feature on/off" loading={loading} style={{ marginBottom: 16 }}>
+      <Card title={t('featureOnOffTitle')} loading={loading} style={{ marginBottom: 16 }}>
         <Row gutter={[12, 12]}>
-          {toggleField('Typing-galti wala feature', 'legitimacySignals',
-            'ON rehne par middleware kabhi-kabhi message mein jaan-bujh kar typing galti karke phir correction bhejta hai, taaki message insaan jaisa lage. Customer ka text badal sakta hai.')}
-          {toggleField('Group guard', 'groupOpGuard',
-            'Group mein member jodna/nikalna aur group banana rate-limit karta hai, taaki number flag na ho.')}
-          {toggleField('Auto-respond', 'autoRespond',
-            'Jawab ka ratio dekh kar khud reply bhejne ki koshish karta hai. Default band hai.')}
+          {toggleField(t('legitimacyTitle'), 'legitimacySignals', t('legitimacyHint'))}
+          {toggleField(t('groupGuardTitle'), 'groupOpGuard', t('groupGuardHint'))}
+          {toggleField(t('autoRespondTitle'), 'autoRespond', t('autoRespondHint'))}
         </Row>
       </Card>
 
       <Space wrap style={{ marginBottom: 24 }}>
         <Button type="primary" size="large" loading={saving} onClick={save}
           style={{ minHeight: 48, minWidth: 160 }}>
-          Settings save karo
+          {t('saveSettings')}
         </Button>
         <Button size="large" loading={saving} onClick={reset} style={{ minHeight: 48 }}>
-          Default par wapas
+          {t('resetDefault')}
         </Button>
       </Space>
 
@@ -563,12 +548,12 @@ export function AdminMiddlewarePage() {
           <div style={{ flex: '1 1 240px', minWidth: 0 }}>
             <Text strong>{t('customerHealth')}</Text>
             <Paragraph type="secondary" style={{ margin: 0 }}>
-              Har customer ka ban risk, warm-up aur rate usage Admin Home ke 3-dot menu se khulta hai.
+              {t('healthCardText')}
             </Paragraph>
           </div>
           <Button icon={<HeartOutlined />} style={{ minHeight: 44 }}
             onClick={() => navigate('/admin/customer-health')}>
-            Customer Health kholo
+            {t('openCustomerHealth')}
           </Button>
         </div>
       </Card>
