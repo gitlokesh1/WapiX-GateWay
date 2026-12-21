@@ -4,7 +4,19 @@ import type { Config } from '../../config/env.js';
 import type { Database } from '../../db/database.js';
 import { HttpError } from '../../lib/errors.js';
 import { asyncRoute, requireJwtOrApiKey } from '../../middleware/auth.js';
-import type { SessionManager } from './session-manager.js';
+import { normalizePhone } from '../messages/messages.routes.js';
+import { PairingCodeError, type SessionManager } from './session-manager.js';
+
+const pairingCodeSchema = z.object({
+  phone: z.string().min(7).max(24).transform((v, ctx) => {
+    const normalized = normalizePhone(v);
+    if (!normalized) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'phone must be an international number with country code, e.g. 919999999999' });
+      return z.NEVER;
+    }
+    return normalized;
+  }),
+}).strict();
 
 /** Tenant is always resolved from JWT/API key — never from client input. */
 export function sessionRoutes(config: Config, db: Database, sessions: SessionManager) {
@@ -23,6 +35,22 @@ export function sessionRoutes(config: Config, db: Database, sessions: SessionMan
       status = sessions.status(req.tenantId!);
     }
     res.json(status);
+  }));
+
+  router.post('/pairing-code', asyncRoute(async (req, res) => {
+    const tenant = db.get('SELECT disabled FROM tenants WHERE id = ?', req.tenantId);
+    if (tenant?.disabled) throw new HttpError(403, 'This account is disabled. Contact support.');
+    const parsed = pairingCodeSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new HttpError(400, 'Invalid phone number. Enter it with country code, e.g. 919999999999.');
+    }
+    try {
+      const result = await sessions.requestPairingCode(req.tenantId!, parsed.data.phone);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof PairingCodeError) throw new HttpError(err.status, err.message);
+      throw err;
+    }
   }));
 
   router.get('/status', asyncRoute(async (req, res) => {

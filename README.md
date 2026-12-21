@@ -77,6 +77,13 @@ curl -X POST localhost:3000/api/api-keys -H 'content-type: application/json' \
 curl -X POST localhost:3000/api/sessions/connect -H 'x-api-key: <API_KEY>'
 curl localhost:3000/api/sessions/status -H 'x-api-key: <API_KEY>'
 
+# 3b) Or connect with a pairing code instead of QR (dashboard: Connect > Pairing Code tab)
+#     Customer enters the code in WhatsApp > Settings > Linked devices > Link a device
+#     > "Link with phone number instead". Rate-limited: 1 code / 30s, max 5/hour per tenant.
+curl -X POST localhost:3000/api/sessions/pairing-code -H 'content-type: application/json' \
+  -H 'x-api-key: <API_KEY>' -d '{"phone":"919999999999"}'
+# -> { code: "ABCD-1234", phone: "919999999999", status: "qr" }  (409 if already connected)
+
 # 4) Set webhook (dashboard JWT)
 curl -X PUT localhost:3000/api/tenant/webhook -H 'content-type: application/json' \
   -H 'authorization: Bearer <TOKEN>' -d '{"url":"https://your-site.com/webhook"}'
@@ -191,7 +198,7 @@ React + Vite + TypeScript + Ant Design (ConfigProvider theme: Wapix purple
 | `/` | Landing page: hero, features, how it works, pricing (from `/api/plans`), FAQ |
 | `/login`, `/register` | Customer auth (backend JWT) |
 | `/app` | Customer dashboard: overview + usage |
-| `/app/connect` | Connect WhatsApp: QR display, status polling, disconnect/logout |
+| `/app/connect` | Connect WhatsApp: QR code or pairing code tabs, status polling, disconnect/logout |
 | `/app/api-keys` | Create/list/revoke API keys (full key shown once) |
 | `/app/send` | Send test message (opt-in checkbox required) |
 | `/app/messages` | Message history (server pagination + status filter) |

@@ -338,3 +338,67 @@ test('admin panel: guard, plan change, disabled tenant blocked', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('pairing code: validation, auth, disabled, stubbed socket, rate limit', async () => {
+  const { base, close, db, sessions } = await boot();
+  try {
+    const a = await register(base, 'pair@test.com');
+    const post = (body: unknown, token?: string) => fetch(`${base}/api/sessions/pairing-code`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    });
+
+    // Unauthenticated -> 401; invalid phones -> 400 (no socket started)
+    assert.equal((await post({ phone: '919999999999' })).status, 401);
+    assert.equal((await post({ phone: '12345' }, a.token)).status, 400);
+    assert.equal((await post({ phone: '09999999999' }, a.token)).status, 400); // no country code
+    assert.equal((await post({ phone: 'abcdefghij' }, a.token)).status, 400);
+    assert.equal((await post({ phone: '919999999999', extra: 1 }, a.token)).status, 400);
+
+    // Stub a ready (qr-state) socket: no real WhatsApp involved.
+    const tenantId = a.tenant.id;
+    (sessions as any).sessions.set(tenantId, {
+      tenantId, status: 'qr', registered: false, intentionalClose: false, reconnectAttempts: 0,
+      sock: { requestPairingCode: async (phone: string) => { assert.equal(phone, '919999999999'); return 'ABCD1234'; } },
+    });
+    let res = await post({ phone: '+91 99999 99999' }, a.token);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.code, 'ABCD-1234');
+    assert.equal(body.phone, '919999999999');
+
+    // Immediate second request -> 429 rate limit
+    res = await post({ phone: '919999999999' }, a.token);
+    assert.equal(res.status, 429);
+
+    // Already connected -> 409
+    const b = await register(base, 'pair2@test.com');
+    (sessions as any).sessions.set(b.tenant.id, {
+      tenantId: b.tenant.id, status: 'open', registered: true, intentionalClose: false, reconnectAttempts: 0,
+      sock: { requestPairingCode: async () => 'XXXX0000' },
+    });
+    res = await post({ phone: '919999999999' }, b.token);
+    assert.equal(res.status, 409);
+
+    // Disabled tenant -> 403
+    db.run('UPDATE tenants SET disabled = 1 WHERE id = ?', b.tenant.id);
+    res = await post({ phone: '919999999999' }, b.token);
+    assert.equal(res.status, 403);
+  } finally { await close(); }
+});
+
+test('pairing code: not-ready socket times out cleanly (503, no hang)', async () => {
+  const { close, sessions } = await boot();
+  try {
+    (sessions as any).pairingWaitMs = 300;
+    (sessions as any).sessions.set('tenant-x', {
+      tenantId: 'tenant-x', status: 'connecting', registered: false, intentionalClose: false, reconnectAttempts: 0,
+      sock: { requestPairingCode: async () => 'ABCD1234' },
+    });
+    await assert.rejects(
+      () => sessions.requestPairingCode('tenant-x', '919999999999'),
+      (err: any) => err.status === 503,
+    );
+  } finally { await close(); }
+});

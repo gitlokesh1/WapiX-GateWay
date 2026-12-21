@@ -1,7 +1,7 @@
 import { CopyOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
 import {
   Alert, Button, Card, Checkbox, Col, Empty, Form, Input, Modal, Popconfirm, Progress,
-  Row, Select, Space, Spin, Statistic, Table, Tag, Typography, message,
+  Row, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message,
 } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -95,6 +95,10 @@ export function ConnectPage() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [pollUntil, setPollUntil] = useState(0);
+  const [pairPhone, setPairPhone] = useState('');
+  const [pairCode, setPairCode] = useState<string | null>(null);
+  const [pairBusy, setPairBusy] = useState(false);
+  const [pairError, setPairError] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
 
   const refresh = useCallback(async () => {
@@ -133,6 +137,30 @@ export function ConnectPage() {
       }
     } catch (err: any) { setError(err.message); }
     finally { setBusy(false); }
+  };
+
+  const getPairingCode = async () => {
+    const digits = pairPhone.replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 15 || digits.startsWith('0')) {
+      setPairError('Number country code ke saath dalo, jaise 919999999999 (India ke liye 91 se shuru).');
+      return;
+    }
+    setPairBusy(true); setPairError(null); setPairCode(null);
+    try {
+      const res = await api.sessionPairingCode(digits);
+      setPairCode(res.code);
+      setPollUntil(Date.now() + 120000); // keep checking until linked
+      refresh();
+    } catch (err: any) { setPairError(err.message); }
+    finally { setPairBusy(false); }
+  };
+
+  const copyPairCode = async () => {
+    if (!pairCode) return;
+    try {
+      await navigator.clipboard.writeText(pairCode.replace('-', ''));
+      message.success('Pairing code copied.');
+    } catch { message.error('Copy nahi hua — code dekh kar khud type kar do.'); }
   };
 
   const disconnect = async (logout: boolean) => {
@@ -174,28 +202,84 @@ export function ConnectPage() {
               </Space>
             </>
           ) : (
-            <>
-              <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-                Tap Connect, then on your phone open WhatsApp → Settings → Linked devices →
-                Link a device, and scan the QR code.
-              </Paragraph>
-              {status?.qrDataUrl ? (
-                <div style={{ textAlign: 'center' }}>
-                  <img src={status.qrDataUrl} alt="WhatsApp QR code"
-                    style={{ width: 280, maxWidth: '100%', height: 'auto', border: '1px solid #f0f0f0', borderRadius: 8 }} />
-                  <Paragraph type="secondary">
-                    QR expires soon{status.qrExpiresAt ? ` (${formatDate(status.qrExpiresAt)})` : ''}.
-                    This page refreshes automatically.
-                  </Paragraph>
-                </div>
-              ) : status?.status === 'connecting' ? (
-                <div style={{ textAlign: 'center', padding: 24 }}><Spin tip="Preparing QR code..." /></div>
-              ) : null}
-              <Button type="primary" size="large" loading={busy} disabled={loading && !status}
-                onClick={connect}>
-                {status?.qrDataUrl ? 'Get new QR code' : 'Connect WhatsApp'}
-              </Button>
-            </>
+            <Tabs
+              defaultActiveKey="qr"
+              items={[
+                {
+                  key: 'qr',
+                  label: 'QR Code',
+                  children: (
+                    <Space direction="vertical" size="large" style={{ width: '100%' }}>
+                      <Paragraph type="secondary" style={{ marginBottom: 0 }}>
+                        Tap Connect, then on your phone open WhatsApp → Settings → Linked devices →
+                        Link a device, and scan the QR code.
+                      </Paragraph>
+                      {status?.qrDataUrl ? (
+                        <div style={{ textAlign: 'center' }}>
+                          <img src={status.qrDataUrl} alt="WhatsApp QR code"
+                            style={{ width: 280, maxWidth: '100%', height: 'auto', border: '1px solid #f0f0f0', borderRadius: 8 }} />
+                          <Paragraph type="secondary">
+                            QR expires soon{status.qrExpiresAt ? ` (${formatDate(status.qrExpiresAt)})` : ''}.
+                            This page refreshes automatically.
+                          </Paragraph>
+                        </div>
+                      ) : status?.status === 'connecting' ? (
+                        <div style={{ textAlign: 'center', padding: 24 }}><Spin tip="Preparing QR code..." /></div>
+                      ) : null}
+                      <Button type="primary" size="large" loading={busy} disabled={loading && !status}
+                        style={{ minHeight: 44 }} onClick={connect}>
+                        {status?.qrDataUrl ? 'Get new QR code' : 'Connect WhatsApp'}
+                      </Button>
+                    </Space>
+                  ),
+                },
+                {
+                  key: 'pairing',
+                  label: 'Pairing Code',
+                  children: (
+                    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+                      <Paragraph type="secondary" style={{ marginBottom: 0 }}>
+                        QR scan nahi kar sakte? Apna WhatsApp number country code ke saath dalo,
+                        ek 8-digit code milega. Phir phone par WhatsApp → Settings → Linked devices →
+                        Link a device → <b>Link with phone number instead</b> par woh code dal do.
+                      </Paragraph>
+                      {pairError && <Alert type="error" showIcon message={pairError} />}
+                      <Space.Compact style={{ width: '100%', maxWidth: 480 }}>
+                        <Input
+                          size="large" inputMode="tel" autoComplete="tel"
+                          placeholder="919999999999"
+                          aria-label="WhatsApp number with country code"
+                          value={pairPhone}
+                          onChange={(e) => setPairPhone(e.target.value)}
+                          onPressEnter={getPairingCode}
+                          style={{ minHeight: 44, fontSize: 16 }}
+                        />
+                        <Button type="primary" size="large" loading={pairBusy}
+                          style={{ minHeight: 44 }} onClick={getPairingCode}>
+                          Get pairing code
+                        </Button>
+                      </Space.Compact>
+                      <Text type="secondary">Example: India ka number 9999999999 hai to 919999999999 likho.</Text>
+                      {pairCode && (
+                        <div style={{ textAlign: 'center', padding: '16px 8px', border: '1px solid #f0f0f0', borderRadius: 8 }}>
+                          <div style={{ fontSize: 40, fontWeight: 700, letterSpacing: 4, color: '#5b00e6', overflowWrap: 'anywhere' }}>
+                            {pairCode}
+                          </div>
+                          <Paragraph type="secondary" style={{ marginBottom: 8 }}>
+                            Ye code WhatsApp mein dalo. Page khud check karta rahega — link hote hi
+                            upar Connected dikh jayega. Code kaam na kare to 30 second baad naya code lo.
+                          </Paragraph>
+                          <Button icon={<CopyOutlined />} size="large" style={{ minHeight: 44 }}
+                            onClick={copyPairCode}>
+                            Copy code
+                          </Button>
+                        </div>
+                      )}
+                    </Space>
+                  ),
+                },
+              ]}
+            />
           )}
         </Space>
       </Card>

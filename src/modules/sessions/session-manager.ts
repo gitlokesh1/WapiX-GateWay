@@ -15,6 +15,7 @@ type Session = {
   tenantId: string;
   sock: any;
   status: SessionStatus;
+  registered?: boolean;
   qrDataUrl?: string;
   qrExpiresAt?: number;
   intentionalClose: boolean;
@@ -24,16 +25,30 @@ type Session = {
 
 const QR_TTL_MS = 60_000;
 const MAX_RECONNECT_ATTEMPTS = 10;
+const PAIRING_WAIT_MS = 20_000;
+const PAIRING_MIN_INTERVAL_MS = 30_000;
+const PAIRING_MAX_PER_HOUR = 5;
+
+export class PairingCodeError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+export function formatPairingCode(code: string): string {
+  const clean = code.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  return clean.length === 8 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
+}
 
 export class SessionManager {
   private sessions = new Map<string, Session>();
   private starting = new Map<string, Promise<Session>>();
   private shuttingDown = false;
+  private pairingAttempts = new Map<string, number[]>();
 
   constructor(
     private config: Config,
     private db: Database,
     private webhooks: WebhookService,
+    private pairingWaitMs = PAIRING_WAIT_MS,
   ) {}
 
   private authDir(tenantId: string) {
@@ -113,6 +128,7 @@ export class SessionManager {
     const previous = this.sessions.get(tenantId);
     const session: Session = {
       tenantId, sock, status: 'connecting',
+      registered: Boolean((state as any)?.creds?.registered),
       intentionalClose: false,
       reconnectAttempts: previous?.reconnectAttempts ?? 0,
     };
@@ -179,6 +195,64 @@ export class SessionManager {
     });
 
     return session;
+  }
+
+  /**
+   * Request a WhatsApp pairing code (alternative to QR scan).
+   * Baileys timing: requestPairingCode sends a companion-hello query over the
+   * socket, so the socket must already be connected to WhatsApp's servers.
+   * The first QR event proves that, so we wait for status 'qr' (bounded)
+   * before calling it. Never logs the code.
+   */
+  async requestPairingCode(tenantId: string, phone: string): Promise<{ code: string; phone: string; status: SessionStatus }> {
+    const existing = this.sessions.get(tenantId);
+    if (existing?.status === 'open') {
+      throw new PairingCodeError(409, 'WhatsApp is already connected for this account.');
+    }
+    // Rate limit: pairing-code spam can get the number flagged.
+    const now = Date.now();
+    const attempts = (this.pairingAttempts.get(tenantId) ?? []).filter((ts) => now - ts < 3_600_000);
+    this.pairingAttempts.set(tenantId, attempts);
+    if (attempts.length >= PAIRING_MAX_PER_HOUR) {
+      throw new PairingCodeError(429, 'Too many pairing code requests. Please wait an hour and try again.');
+    }
+    if (attempts.length && now - attempts[attempts.length - 1] < PAIRING_MIN_INTERVAL_MS) {
+      throw new PairingCodeError(429, 'Please wait 30 seconds before requesting another pairing code.');
+    }
+
+    const session = await this.start(tenantId);
+    const deadline = Date.now() + this.pairingWaitMs;
+    while (Date.now() < deadline) {
+      if (session.status === 'open') {
+        throw new PairingCodeError(409, 'WhatsApp is already connected for this account.');
+      }
+      if (session.status === 'closed' || this.sessions.get(tenantId) !== session) {
+        throw new PairingCodeError(503, 'WhatsApp connection closed before a pairing code could be created. Please try again.');
+      }
+      if (session.registered) {
+        throw new PairingCodeError(409, 'This number is already registered on this session. Wait for it to connect, or logout first and then request a pairing code.');
+      }
+      if (session.status === 'qr') break; // socket is live and ready to pair
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (session.status !== 'qr') {
+      throw new PairingCodeError(503, 'WhatsApp is not ready for a pairing code yet. Please try again in a few seconds.');
+    }
+    if (typeof session.sock?.requestPairingCode !== 'function') {
+      throw new PairingCodeError(503, 'Pairing code is not available right now. Please use the QR code or try again later.');
+    }
+    attempts.push(Date.now());
+    let raw: string;
+    try {
+      raw = await session.sock.requestPairingCode(phone);
+    } catch {
+      throw new PairingCodeError(503, 'WhatsApp refused the pairing code request. Check the number (with country code) and try again.');
+    }
+    if (!raw || typeof raw !== 'string') {
+      throw new PairingCodeError(503, 'WhatsApp did not return a pairing code. Please try again.');
+    }
+    this.setStatus(tenantId, session.status, phone);
+    return { code: formatPairingCode(raw), phone, status: session.status };
   }
 
   async sendText(tenantId: string, to: string, text: string): Promise<string | null> {

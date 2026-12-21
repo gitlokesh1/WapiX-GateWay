@@ -89,6 +89,8 @@ export const api = {
   sessionStatus: () => request<SessionStatus>('/api/sessions/status'),
   sessionConnect: () => post<SessionStatus>('/api/sessions/connect'),
   sessionDisconnect: (logout: boolean) => post<{ ok: boolean }>('/api/sessions/disconnect', { logout }),
+  sessionPairingCode: (phone: string) =>
+    post<{ code: string; phone: string; status: string }>('/api/sessions/pairing-code', { phone }),
 
   listApiKeys: () => request<{ apiKeys: ApiKeyRow[] }>('/api/api-keys'),
   createApiKey: (name: string) =>
