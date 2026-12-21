@@ -11,17 +11,17 @@ export function tenantRoutes(config: Config, db: Database) {
   const router = Router();
 
   router.get('/plans', asyncRoute(async (_req, res) => {
-    res.json({ plans: db.all('SELECT id, name, monthly_message_limit, price_inr FROM plans ORDER BY price_inr') });
+    res.json({ plans: await db.all('SELECT id, name, monthly_message_limit, price_inr FROM plans ORDER BY price_inr') });
   }));
 
   router.get('/usage', requireJwtOrApiKey(config, db), asyncRoute(async (req, res) => {
-    const tenant = db.get(
+    const tenant = await db.get(
       `SELECT t.plan_id, p.monthly_message_limit FROM tenants t
        JOIN plans p ON p.id = t.plan_id WHERE t.id = ?`, req.tenantId,
     );
     if (!tenant) throw new HttpError(404, 'Tenant not found');
     const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
-    const usage = db.get(
+    const usage = await db.get(
       `SELECT COUNT(*) AS c FROM messages WHERE tenant_id = ? AND created_at >= ?
        AND status IN ('queued','sending','sent')`,
       req.tenantId, monthStart.toISOString(),
@@ -43,14 +43,14 @@ export function tenantRoutes(config: Config, db: Database) {
     const check = await checkWebhookUrlResolved(parsed.data.url, config.NODE_ENV);
     if (!check.ok) throw new HttpError(400, check.reason);
     const secret = parsed.data.secret ?? crypto.randomBytes(32).toString('hex');
-    db.run('UPDATE tenants SET webhook_url = ?, webhook_secret = ? WHERE id = ?',
+    await db.run('UPDATE tenants SET webhook_url = ?, webhook_secret = ? WHERE id = ?',
       check.url.toString(), secret, req.tenantId);
     res.json({ ok: true, webhookUrl: check.url.toString(), webhookSecret: secret,
       note: 'Verify x-gateway-signature = sha256=HMAC_SHA256(secret, raw body). Save the secret now.' });
   }));
 
   router.delete('/tenant/webhook', requireJwt(config, db), asyncRoute(async (req, res) => {
-    db.run('UPDATE tenants SET webhook_url = NULL, webhook_secret = NULL WHERE id = ?', req.tenantId);
+    await db.run('UPDATE tenants SET webhook_url = NULL, webhook_secret = NULL WHERE id = ?', req.tenantId);
     res.json({ ok: true });
   }));
 

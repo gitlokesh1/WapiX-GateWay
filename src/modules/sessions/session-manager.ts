@@ -58,24 +58,23 @@ export class SessionManager {
   }
 
   private setStatus(tenantId: string, status: SessionStatus, phone?: string | null) {
-    try {
-      this.db.run(
+    // Fire-and-forget persistence; live in-memory state is the source of truth.
+    void this.db.run(
         `INSERT INTO sessions (tenant_id, status, phone, updated_at) VALUES (?,?,?,?)
          ON CONFLICT(tenant_id) DO UPDATE SET status=excluded.status,
            phone=CASE WHEN excluded.status='closed' AND excluded.phone IS NULL THEN sessions.phone
                       ELSE COALESCE(excluded.phone, sessions.phone) END,
            updated_at=excluded.updated_at`,
         tenantId, status, phone ?? null, nowIso(),
-      );
-    } catch { /* DB may be closing during shutdown */ }
+      ).catch(() => undefined); /* DB may be closing during shutdown */
   }
 
   get(tenantId: string) { return this.sessions.get(tenantId); }
   isOpen(tenantId: string) { return this.sessions.get(tenantId)?.status === 'open'; }
 
-  status(tenantId: string) {
+  async status(tenantId: string) {
     const live = this.sessions.get(tenantId);
-    const row = this.db.get('SELECT status, phone, updated_at FROM sessions WHERE tenant_id = ?', tenantId);
+    const row = await this.db.get('SELECT status, phone, updated_at FROM sessions WHERE tenant_id = ?', tenantId).catch(() => null);
     const qrValid = live?.qrDataUrl && live.qrExpiresAt && live.qrExpiresAt > Date.now();
     let antibanStats: unknown = null;
     try { antibanStats = live?.sock?.antiban?.getStats?.() ?? null; } catch { /* ignore */ }
@@ -279,7 +278,7 @@ export class SessionManager {
     if (logout) {
       // Remove stored credentials so the number must scan QR again.
       await fs.rm(this.authDir(tenantId), { recursive: true, force: true }).catch(() => undefined);
-      try { this.db.run('UPDATE sessions SET phone = NULL WHERE tenant_id = ?', tenantId); } catch { /* ignore */ }
+      await this.db.run('UPDATE sessions SET phone = NULL WHERE tenant_id = ?', tenantId).catch(() => undefined);
     }
   }
 
@@ -298,7 +297,7 @@ export class SessionManager {
 
   /** Best-effort reconnect after restart for previously active sessions. */
   async restoreAll() {
-    const rows = this.db.all("SELECT tenant_id FROM sessions WHERE status IN ('open','connecting','qr')");
+    const rows = await this.db.all("SELECT tenant_id FROM sessions WHERE status IN ('open','connecting','qr')");
     for (const row of rows) {
       this.start(row.tenant_id).catch((err) => console.error('restore failed', row.tenant_id, err?.message));
     }

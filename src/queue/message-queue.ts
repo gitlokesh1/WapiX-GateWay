@@ -39,16 +39,17 @@ export class MessageQueue {
     ]);
   }
 
-  private update(messageId: string, tenantId: string, sql: string, ...params: any[]) {
-    this.db.run(`UPDATE messages SET ${sql} WHERE id = ? AND tenant_id = ?`, ...params, messageId, tenantId);
+  private async update(messageId: string, tenantId: string, sql: string, ...params: any[]) {
+    await this.db.run(`UPDATE messages SET ${sql} WHERE id = ? AND tenant_id = ?`, ...params, messageId, tenantId)
+      .catch(() => undefined); /* DB may be closing during shutdown */
   }
 
   private async process(messageId: string, tenantId: string, to: string, text: string) {
     for (let attempt = 1; attempt <= 3; attempt++) {
-      this.update(messageId, tenantId, "status='sending', attempts=?, updated_at=?", attempt, nowIso());
+      await this.update(messageId, tenantId, "status='sending', attempts=?, updated_at=?", attempt, nowIso());
       try {
         const providerId = await this.sendFn(tenantId, to, text);
-        this.update(messageId, tenantId,
+        await this.update(messageId, tenantId,
           "status='sent', provider_message_id=?, error=NULL, updated_at=?", providerId, nowIso());
         return;
       } catch (err: any) {
@@ -56,7 +57,7 @@ export class MessageQueue {
         const blocked = BLOCKED.test(message);
         const permanent = PERMANENT.test(message);
         if (this.stopped || attempt === 3 || blocked || permanent) {
-          this.update(messageId, tenantId, 'status=?, error=?, updated_at=?',
+          await this.update(messageId, tenantId, 'status=?, error=?, updated_at=?',
             blocked ? 'blocked' : 'failed', message, nowIso());
           return;
         }

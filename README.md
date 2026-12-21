@@ -22,7 +22,7 @@ signup → get API key → connect WhatsApp by QR → send messages → receive 
 ```text
 src/
 ├── config/env.ts                 env validation (zod)
-├── db/database.ts                SQLite (Node built-in) + schema + plan seed
+├── db/database.ts                async DB layer: PostgreSQL (DATABASE_URL) or SQLite (local) + schema + plan seed
 ├── lib/crypto.ts                 scrypt passwords, HS256 JWT, hashed API keys, webhook HMAC
 ├── lib/errors.ts
 ├── lib/url-safety.ts             webhook SSRF guard (private IP / metadata / DNS)
@@ -40,7 +40,7 @@ src/
 └── server.ts                     entrypoint + session restore on boot
 tests/backend.test.ts             node:test suite
 fork/baileys/                     local Baileys fork (unmodified)
-data/                             SQLite DB + WhatsApp session files (gitignored)
+data/                             WhatsApp session files (+ local SQLite DB in dev) (gitignored)
 ```
 
 Database tables: `plans, users, tenants, api_keys (hashed), sessions,
@@ -48,7 +48,8 @@ messages, webhook_deliveries`.
 
 ## Run
 
-Requires Node.js >= 22 (built-in SQLite).
+Requires Node.js >= 22. Local dev uses built-in SQLite (zero setup);
+production sets `DATABASE_URL` and uses PostgreSQL.
 
 ```bash
 npm install
@@ -57,7 +58,7 @@ npm run dev            # or: npm run build && npm start
 npm test
 ```
 
-Env vars: `NODE_ENV, PORT, JWT_SECRET, DATA_DIR, DATABASE_PATH, CORS_ORIGIN, LOG_LEVEL, TRUST_PROXY`
+Env vars: `NODE_ENV, PORT, JWT_SECRET, DATA_DIR, DATABASE_URL, DATABASE_PATH, CORS_ORIGIN, LOG_LEVEL, TRUST_PROXY, ADMIN_EMAILS`
 (see `.env.example`).
 
 ## API examples
@@ -136,12 +137,12 @@ A full review was done and the issues found were fixed, including:
   headers + CSP + HSTS (prod), CORS allowlist (empty by default),
   rate-limit buckets expire/prune, request-id, path-only logging (no query
   secrets), graceful SIGTERM/SIGINT shutdown (server → queue → sessions → DB),
-  SQLite WAL + busy_timeout + foreign keys + indexes, data dir `0700`,
+  indexes on both dialects, SQLite WAL + busy_timeout locally, data dir `0700`,
   DB file `0600` (best effort).
 
 ## Production checklist (honest remaining gaps)
 
-- [ ] PostgreSQL instead of SQLite (swap `src/db/database.ts`; schema is standard SQL)
+- [x] PostgreSQL in production (`DATABASE_URL`); SQLite only for local dev/tests
 - [ ] Redis + BullMQ instead of in-process queue + in-memory rate limits (multi-instance)
 - [ ] Payments (Razorpay/Stripe), plan upgrades, invoices, refund policy
 - [ ] Dashboard/frontend (later, e.g. Ant Design): QR connect, API keys, logs, usage
@@ -156,37 +157,28 @@ A full review was done and the issues found were fixed, including:
 
 1. Push this project to a GitHub repo (root of repo = this folder, so `render.yaml` is at repo root).
 2. Render Dashboard -> **New -> Blueprint** -> connect the repo.
-3. Render reads `render.yaml`: Node web service, starter plan, Singapore region,
-   1 GB persistent disk at `/var/data`, health check `/health`,
-   `JWT_SECRET` auto-generated, `DATA_DIR=/var/data`.
-4. When asked for `CORS_ORIGIN`, leave it empty until the frontend exists.
-   Later set it to the frontend origin, e.g. `https://app.example.com`. Never `*`.
-5. Apply. After deploy, open `https://<service>.onrender.com/health` — should return `{"ok":true}`.
+3. Render reads `render.yaml`: free Node web service + free PostgreSQL
+   database (`wapix-gateway-db`) + frontend static site, Singapore region,
+   health check `/health`, `JWT_SECRET` auto-generated, and `DATABASE_URL`
+   wired from the database automatically.
+4. Apply. After deploy, open `https://<service>.onrender.com/health` — should return `{"ok":true}`.
 
-Notes:
-- Persistent disk needs a paid instance; the free plan has no disk and
-  WhatsApp sessions + SQLite data would be lost on restart/deploy.
-- Keep **1 instance only**: SQLite and WhatsApp sessions live on the disk.
-- Deploys with a disk have short downtime (old instance stops first).
-- WhatsApp sessions and the database survive deploys because they are on `/var/data`.
+### Restart behaviour (important)
 
-### Free plan (current testing setup)
+- **Users survive restarts.** Accounts, tenants, plans, API keys and messages
+  live in PostgreSQL, outside the web service. Restart/redeploy does not
+  reset users (same setup as the older WapiX project).
+- **WhatsApp sessions do not survive restarts** on the free plan: session
+  files are on the service disk (`DATA_DIR`). After a restart the customer
+  logs in with the same account and reconnects via QR / pairing code.
+- **Free PostgreSQL expires after 30 days.** Before expiry, upgrade the
+  database to a paid plan or migrate to a new database, or the data is deleted.
+- Free web service sleeps after inactivity (first request is slow, WhatsApp
+  disconnects while asleep). Keep **1 instance only**.
 
-`render.yaml` currently uses `plan: free` with **no disk**, while the gateway
-is being built/tested. Data and WhatsApp sessions reset on restart/redeploy/
-spin-down, and the service sleeps after inactivity. That is fine for testing,
-not for paying customers.
-
-To go live later: change `plan: free` to `plan: starter`, add:
-
-```yaml
-    disk:
-      name: wapix-data
-      mountPath: /var/data
-      sizeGB: 1
-```
-
-and set `DATA_DIR=/var/data` and `DATABASE_PATH=/var/data/gateway.db`.
+Local development needs no Postgres: leave `DATABASE_URL` empty and the
+backend uses a SQLite file (`DATABASE_PATH`, default `$DATA_DIR/gateway.db`).
+Schema is created/seeded automatically on boot in both modes.
 
 ## Frontend — landing page, customer dashboard, admin panel (v0.4)
 
@@ -246,10 +238,11 @@ Tenant is always resolved server-side; isolation is unchanged.
 
 ### Deploy notes (Render)
 
-- Backend stays as-is: `render.yaml`, free plan, testing phase (see above).
+- Backend + Postgres + frontend are all in `render.yaml` (free plans, testing phase).
 - Frontend later: deploy `frontend/` as a separate Render **Static Site**
   (build: `npm run build`, publish: `dist`), set `VITE_API_URL` to the backend
   URL, and set backend `CORS_ORIGIN` to the frontend origin (never `*` in prod).
   Add a rewrite rule `/* -> /index.html` for client-side routing.
-- Free-plan limits still apply: backend sleeps, DB/sessions reset on restart.
-  Move to paid plan + disk (or Postgres) before real customers.
+- Free-plan limits still apply: backend sleeps, WhatsApp sessions reset on
+  restart (reconnect via QR/pairing), and free Postgres expires after 30 days.
+  Users/data in Postgres survive restarts. Move to paid plans before real customers.

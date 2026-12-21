@@ -47,7 +47,7 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
     }
     const tenantId = req.tenantId!;
     const { to, text } = parsed.data;
-    const tenantRow = db.get('SELECT disabled FROM tenants WHERE id = ?', tenantId);
+    const tenantRow = await db.get('SELECT disabled FROM tenants WHERE id = ?', tenantId);
     if (tenantRow?.disabled) throw new HttpError(403, 'This account is disabled. Contact support.');
 
     const idempotencyKey = req.header('idempotency-key') ?? null;
@@ -58,7 +58,7 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
 
     // Idempotent replay: same key + same payload returns the original message.
     if (idempotencyKey) {
-      const existing = db.get(
+      const existing = await db.get(
         'SELECT id, status, request_hash FROM messages WHERE tenant_id = ? AND idempotency_key = ?',
         tenantId, idempotencyKey,
       );
@@ -72,16 +72,16 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
 
     // Fast plan-limit pre-check (authoritative check is in the transaction below).
     {
-      const tenant = db.get(
+      const tenant = await db.get(
         `SELECT p.monthly_message_limit AS lim FROM tenants t JOIN plans p ON p.id = t.plan_id WHERE t.id = ?`,
         tenantId,
       );
       const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
-      const used = db.get(
+      const used = (await db.get(
         `SELECT COUNT(*) AS c FROM messages WHERE tenant_id = ? AND created_at >= ?
          AND status IN ('queued','sending','sent')`,
         tenantId, monthStart.toISOString(),
-      ).c;
+      )).c;
       if (tenant && used >= tenant.lim) throw new HttpError(429, 'Monthly message limit reached for your plan');
     }
 
@@ -89,7 +89,7 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
       const id = newId();
       const now = nowIso();
       try {
-        db.run(
+        await db.run(
           "INSERT INTO messages (id, tenant_id, recipient, text, status, error, idempotency_key, request_hash, created_at, updated_at) VALUES (?,?,?,?,'failed','WhatsApp session is not connected',?,?,?,?)",
           id, tenantId, to, text, idempotencyKey, requestHash, now, now,
         );
@@ -100,20 +100,23 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
     // Plan-limit check + insert in one transaction: no race past the limit.
     const id = newId();
     const now = nowIso();
-    db.transaction(() => {
-      const tenant = db.get(
+    await db.transaction(async (tx) => {
+      // Serialize concurrent sends for this tenant so the limit check+insert
+      // cannot race past the plan limit (advisory lock on PostgreSQL).
+      await tx.lockKey(`send:${tenantId}`);
+      const tenant = await tx.get(
         `SELECT p.monthly_message_limit AS lim FROM tenants t JOIN plans p ON p.id = t.plan_id WHERE t.id = ?`,
         tenantId,
       );
       if (!tenant) throw new HttpError(404, 'Tenant not found');
       const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
-      const used = db.get(
+      const used = (await db.get(
         `SELECT COUNT(*) AS c FROM messages WHERE tenant_id = ? AND created_at >= ?
          AND status IN ('queued','sending','sent')`,
         tenantId, monthStart.toISOString(),
-      ).c;
+      )).c;
       if (used >= tenant.lim) throw new HttpError(429, 'Monthly message limit reached for your plan');
-      db.run(
+      await db.run(
         "INSERT INTO messages (id, tenant_id, recipient, text, status, idempotency_key, request_hash, created_at, updated_at) VALUES (?,?,?,?,'queued',?,?,?,?)",
         id, tenantId, to, text, idempotencyKey, requestHash, now, now,
       );
@@ -133,8 +136,8 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
     const { limit, offset, status } = parsed.data;
     const where = status ? 'tenant_id = ? AND status = ?' : 'tenant_id = ?';
     const params: any[] = status ? [req.tenantId, status] : [req.tenantId];
-    const total = db.get(`SELECT COUNT(*) AS c FROM messages WHERE ${where}`, ...params).c;
-    const messages = db.all(
+    const total = (await db.get(`SELECT COUNT(*) AS c FROM messages WHERE ${where}`, ...params)).c;
+    const messages = await db.all(
       `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
       ...params, limit, offset,
     );
@@ -142,7 +145,7 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
   }));
 
   router.get('/messages/:id', requireJwtOrApiKey(config, db), asyncRoute(async (req, res) => {
-    const message = db.get(
+    const message = await db.get(
       `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE id = ? AND tenant_id = ?`,
       req.params.id, req.tenantId,
     );

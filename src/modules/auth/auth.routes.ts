@@ -28,14 +28,14 @@ export function authRoutes(config: Config, db: Database) {
     const passwordHash = hashPassword(password);
     const role = config.adminEmails.includes(email) ? 'admin' : 'customer';
     try {
-      db.transaction(() => {
-        db.run('INSERT INTO users (id, email, password_hash, role, created_at) VALUES (?,?,?,?,?)',
+      await db.transaction(async (tx) => {
+        await tx.run('INSERT INTO users (id, email, password_hash, role, created_at) VALUES (?,?,?,?,?)',
           userId, email, passwordHash, role, nowIso());
-        db.run("INSERT INTO tenants (id, user_id, name, plan_id, created_at) VALUES (?,?,?,'free',?)",
+        await tx.run("INSERT INTO tenants (id, user_id, name, plan_id, created_at) VALUES (?,?,?,'free',?)",
           tenantId, userId, businessName, nowIso());
       });
     } catch (err: any) {
-      if (/UNIQUE|unique/.test(err?.message ?? '')) throw new HttpError(409, 'Email already registered');
+      if (err?.code === '23505' || /UNIQUE|unique/.test(err?.message ?? '')) throw new HttpError(409, 'Email already registered');
       throw err;
     }
     const token = signToken({ sub: userId, tenantId }, config.JWT_SECRET);
@@ -45,15 +45,15 @@ export function authRoutes(config: Config, db: Database) {
   router.post('/login', authLimiter, asyncRoute(async (req, res) => {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) throw new HttpError(400, 'Invalid input');
-    const user = db.get('SELECT * FROM users WHERE email = ?', parsed.data.email);
+    const user = await db.get('SELECT * FROM users WHERE email = ?', parsed.data.email);
     // Always run scrypt (dummy hash if no user) to avoid timing enumeration.
     const ok = verifyPassword(parsed.data.password, user?.password_hash ?? DUMMY_PASSWORD_HASH);
     if (!user || !ok) throw new HttpError(401, 'Wrong email or password');
-    const tenant = db.get('SELECT * FROM tenants WHERE user_id = ?', user.id);
+    const tenant = await db.get('SELECT * FROM tenants WHERE user_id = ?', user.id);
     if (!tenant) throw new HttpError(401, 'Wrong email or password');
     let role = user.role ?? 'customer';
     if (role !== 'admin' && config.adminEmails.includes(String(user.email).toLowerCase())) {
-      db.run("UPDATE users SET role = 'admin' WHERE id = ?", user.id);
+      await db.run("UPDATE users SET role = 'admin' WHERE id = ?", user.id);
       role = 'admin';
     }
     const token = signToken({ sub: user.id, tenantId: tenant.id }, config.JWT_SECRET);
@@ -61,8 +61,8 @@ export function authRoutes(config: Config, db: Database) {
   }));
 
   router.get('/me', requireJwt(config, db), asyncRoute(async (req, res) => {
-    const user = db.get('SELECT id, email, role, created_at FROM users WHERE id = ?', req.userId);
-    const tenant = db.get('SELECT id, name, plan_id, webhook_url, disabled, created_at FROM tenants WHERE id = ? AND user_id = ?', req.tenantId, req.userId);
+    const user = await db.get('SELECT id, email, role, created_at FROM users WHERE id = ?', req.userId);
+    const tenant = await db.get('SELECT id, name, plan_id, webhook_url, disabled, created_at FROM tenants WHERE id = ? AND user_id = ?', req.tenantId, req.userId);
     if (!user || !tenant) throw new HttpError(404, 'Account not found');
     res.json({ user, tenant });
   }));

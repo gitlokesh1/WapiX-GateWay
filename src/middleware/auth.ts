@@ -47,19 +47,19 @@ export function securityAndCors(config: Config) {
   };
 }
 
-function jwtTenant(config: Config, db: Database, req: Request): boolean {
+async function jwtTenant(config: Config, db: Database, req: Request): Promise<boolean> {
   const auth = req.header('authorization');
   if (!auth || !/^Bearer\s+\S+$/i.test(auth)) return false;
   const payload = verifyToken(auth.replace(/^Bearer\s+/i, ''), config.JWT_SECRET);
   if (!payload?.sub) return false;
-  const tenant = db.get('SELECT id FROM tenants WHERE user_id = ?', payload.sub);
+  const tenant = await db.get('SELECT id FROM tenants WHERE user_id = ?', payload.sub);
   if (!tenant) return false;
-  const user = db.get('SELECT email, role FROM users WHERE id = ?', payload.sub);
+  const user = await db.get('SELECT email, role FROM users WHERE id = ?', payload.sub);
   if (!user) return false;
   // ADMIN_EMAILS promotes existing accounts too (checked against DB email).
   let role = user.role ?? 'customer';
   if (role !== 'admin' && config.adminEmails.includes(String(user.email).toLowerCase())) {
-    db.run("UPDATE users SET role = 'admin' WHERE id = ?", payload.sub);
+    await db.run("UPDATE users SET role = 'admin' WHERE id = ?", payload.sub);
     role = 'admin';
   }
   req.userId = payload.sub;
@@ -68,17 +68,17 @@ function jwtTenant(config: Config, db: Database, req: Request): boolean {
   return true;
 }
 
-function apiKeyTenant(db: Database, req: Request): boolean {
+async function apiKeyTenant(db: Database, req: Request): Promise<boolean> {
   const key = req.header('x-api-key');
   if (!key || key.length > 200) return false;
-  const row = db.get(
+  const row = await db.get(
     'SELECT id, tenant_id, last_used_at FROM api_keys WHERE key_hash = ? AND revoked_at IS NULL',
     hashApiKey(key),
   );
   if (!row) return false;
   // Throttle last_used_at writes (max once per minute per key).
   if (!row.last_used_at || Date.now() - Date.parse(row.last_used_at) > 60_000) {
-    db.run('UPDATE api_keys SET last_used_at = ? WHERE id = ?', nowIso(), row.id);
+    await db.run('UPDATE api_keys SET last_used_at = ? WHERE id = ?', nowIso(), row.id);
   }
   req.tenantId = row.tenant_id;
   req.apiKeyId = row.id;
@@ -88,17 +88,22 @@ function apiKeyTenant(db: Database, req: Request): boolean {
 /** Dashboard auth: Bearer JWT -> user + their tenant (tenant from DB, never from claims alone). */
 export function requireJwt(config: Config, db: Database) {
   return (req: Request, _res: Response, next: NextFunction) => {
-    if (!jwtTenant(config, db, req)) return next(new HttpError(401, 'Login required'));
-    next();
+    jwtTenant(config, db, req)
+      .then((ok) => (ok ? next() : next(new HttpError(401, 'Login required'))))
+      .catch(next);
   };
 }
 
 /** Admin panel auth: dashboard JWT + admin role in DB (never from claims alone). */
 export function requireAdmin(config: Config, db: Database) {
   return (req: Request, _res: Response, next: NextFunction) => {
-    if (!jwtTenant(config, db, req)) return next(new HttpError(401, 'Login required'));
-    if (req.userRole !== 'admin') return next(new HttpError(403, 'Admin access required'));
-    next();
+    jwtTenant(config, db, req)
+      .then((ok) => {
+        if (!ok) return next(new HttpError(401, 'Login required'));
+        if (req.userRole !== 'admin') return next(new HttpError(403, 'Admin access required'));
+        next();
+      })
+      .catch(next);
   };
 }
 
@@ -106,20 +111,19 @@ export function requireAdmin(config: Config, db: Database) {
 export function requireApiKey(db: Database) {
   return (req: Request, _res: Response, next: NextFunction) => {
     if (!req.header('x-api-key')) return next(new HttpError(401, 'x-api-key header required'));
-    if (!apiKeyTenant(db, req)) return next(new HttpError(401, 'Invalid API key'));
-    next();
+    apiKeyTenant(db, req)
+      .then((ok) => (ok ? next() : next(new HttpError(401, 'Invalid API key'))))
+      .catch(next);
   };
 }
 
 /** Either dashboard JWT or gateway API key; tenant always resolved server-side. */
 export function requireJwtOrApiKey(config: Config, db: Database) {
   return (req: Request, _res: Response, next: NextFunction) => {
-    if (req.header('x-api-key')) {
-      if (!apiKeyTenant(db, req)) return next(new HttpError(401, 'Invalid API key'));
-      return next();
-    }
-    if (!jwtTenant(config, db, req)) return next(new HttpError(401, 'Authentication required'));
-    next();
+    const check = req.header('x-api-key') ? apiKeyTenant(db, req) : jwtTenant(config, db, req);
+    check
+      .then((ok) => (ok ? next() : next(new HttpError(401, req.header('x-api-key') ? 'Invalid API key' : 'Authentication required'))))
+      .catch(next);
   };
 }
 

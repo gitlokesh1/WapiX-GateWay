@@ -13,9 +13,9 @@ import { tenantRoutes } from './modules/tenants/tenants.routes.js';
 import { WebhookService } from './modules/webhooks/webhook-service.js';
 import { MessageQueue } from './queue/message-queue.js';
 
-export function createApp(config: Config) {
+export function createApp(config: Config, opts: { pgPool?: any } = {}) {
   const logger = pino({ level: config.LOG_LEVEL });
-  const db = new Database(config.databasePath);
+  const db = new Database({ databaseUrl: config.databaseUrl, databasePath: config.databasePath, pgPool: opts.pgPool });
   const webhooks = new WebhookService(db, config.NODE_ENV);
   const sessions = new SessionManager(config, db, webhooks);
   const queue = new MessageQueue(db, (tenantId, to, text) => sessions.sendText(tenantId, to, text));
@@ -36,9 +36,9 @@ export function createApp(config: Config) {
   });
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
-  app.get('/ready', (_req, res) => {
+  app.get('/ready', async (_req, res) => {
     try {
-      db.get('SELECT 1 AS ok');
+      await db.get('SELECT 1 AS ok');
       res.json({ ok: true, database: 'up' });
     } catch {
       res.status(503).json({ ok: false, database: 'down' });
@@ -59,7 +59,7 @@ export function createApp(config: Config) {
   async function shutdown() {
     await queue.shutdown().catch(() => undefined);
     await sessions.shutdown().catch(() => undefined);
-    db.close();
+    await db.close();
   }
 
   return { app, db, sessions, queue, logger, shutdown };

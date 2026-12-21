@@ -1,15 +1,24 @@
-# Render Blueprint for WapiX Gateway backend — FREE plan (testing phase)
+# Render Blueprint for WapiX Gateway — FREE plan (testing phase)
 # Deploy: Render Dashboard -> New -> Blueprint -> connect this repo.
 #
-# Free plan limits (accepted while we build/test the gateway):
-# - No persistent disk: SQLite DB + WhatsApp sessions are LOST on
-#   restart / redeploy / spin-down. Users must register + scan QR again.
-# - Service spins down after inactivity; first request after sleep is slow
-#   and the WhatsApp connection drops while asleep.
-# - Keep 1 instance only.
-#
-# When ready for real customers: switch plan to starter and add a disk
-# (see README "Deploy on Render" section).
+# Data persistence (mirrors the older WapiX project):
+# - Users/tenants/API keys/messages live in Render PostgreSQL (DATABASE_URL
+#   below), OUTSIDE the web service, so accounts survive restart/redeploy.
+# - WhatsApp session files live on the service disk (DATA_DIR) and are LOST
+#   on restart/redeploy/spin-down. The user simply logs in again and
+#   reconnects via QR / pairing code — the account itself is not reset.
+# - WARNING: Render free PostgreSQL expires after 30 days. Before that,
+#   upgrade the database to a paid plan or migrate to a new database,
+#   otherwise the data is deleted.
+# - Free web service spins down after inactivity; first request after sleep
+#   is slow and the WhatsApp connection drops while asleep.
+# - Keep 1 instance only (WhatsApp sessions + in-process queue are per-instance).
+databases:
+  - name: wapix-gateway-db
+    plan: free
+    region: singapore
+    databaseName: wapix
+    user: wapix
 services:
   - type: web
     name: wapix-gateway
@@ -29,6 +38,14 @@ services:
         value: production
       - key: JWT_SECRET
         generateValue: true
+      # PostgreSQL connection string from the database above. When this is
+      # set the backend uses Postgres; without it, local SQLite (dev only).
+      - key: DATABASE_URL
+        fromDatabase:
+          name: wapix-gateway-db
+          property: connectionString
+      # Only WhatsApp session files live here now (lost on restart ->
+      # reconnect via QR/pairing code; account data is in Postgres).
       - key: DATA_DIR
         value: ./data
       - key: TRUST_PROXY

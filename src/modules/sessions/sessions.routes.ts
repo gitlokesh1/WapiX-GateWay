@@ -24,21 +24,21 @@ export function sessionRoutes(config: Config, db: Database, sessions: SessionMan
   router.use(requireJwtOrApiKey(config, db));
 
   router.post('/connect', asyncRoute(async (req, res) => {
-    const tenant = db.get('SELECT disabled FROM tenants WHERE id = ?', req.tenantId);
+    const tenant = await db.get('SELECT disabled FROM tenants WHERE id = ?', req.tenantId);
     if (tenant?.disabled) throw new HttpError(403, 'This account is disabled. Contact support.');
     await sessions.start(req.tenantId!);
     // Wait briefly for a QR/open event instead of a blind fixed sleep.
     const deadline = Date.now() + 5000;
-    let status = sessions.status(req.tenantId!);
+    let status = await sessions.status(req.tenantId!);
     while (Date.now() < deadline && status.status === 'connecting') {
       await new Promise((r) => setTimeout(r, 250));
-      status = sessions.status(req.tenantId!);
+      status = await sessions.status(req.tenantId!);
     }
     res.json(status);
   }));
 
   router.post('/pairing-code', asyncRoute(async (req, res) => {
-    const tenant = db.get('SELECT disabled FROM tenants WHERE id = ?', req.tenantId);
+    const tenant = await db.get('SELECT disabled FROM tenants WHERE id = ?', req.tenantId);
     if (tenant?.disabled) throw new HttpError(403, 'This account is disabled. Contact support.');
     const parsed = pairingCodeSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -54,7 +54,7 @@ export function sessionRoutes(config: Config, db: Database, sessions: SessionMan
   }));
 
   router.get('/status', asyncRoute(async (req, res) => {
-    res.json(sessions.status(req.tenantId!));
+    res.json(await sessions.status(req.tenantId!));
   }));
 
   router.post('/disconnect', asyncRoute(async (req, res) => {

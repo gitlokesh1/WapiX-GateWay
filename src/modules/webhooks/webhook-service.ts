@@ -11,17 +11,15 @@ export class WebhookService {
    * Redirects are refused so a public URL cannot bounce us to an internal host.
    */
   async deliver(tenantId: string, event: string, payload: unknown): Promise<void> {
-    const tenant = this.db.get('SELECT webhook_url, webhook_secret FROM tenants WHERE id = ?', tenantId);
+    const tenant = await this.db.get('SELECT webhook_url, webhook_secret FROM tenants WHERE id = ?', tenantId);
     if (!tenant?.webhook_url) return;
 
     const deliveryId = newId();
     const record = (status: string, httpStatus: number | null, error: string | null, attempts: number) => {
-      try {
-        this.db.run(
-          'INSERT INTO webhook_deliveries (id, tenant_id, url, event, status, http_status, error, attempts, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
-          deliveryId, tenantId, tenant.webhook_url, event, status, httpStatus, error, attempts, nowIso(),
-        );
-      } catch { /* DB may be closing during shutdown */ }
+      void this.db.run(
+        'INSERT INTO webhook_deliveries (id, tenant_id, url, event, status, http_status, error, attempts, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+        deliveryId, tenantId, tenant.webhook_url, event, status, httpStatus, error, attempts, nowIso(),
+      ).catch(() => undefined); /* DB may be closing during shutdown */
     };
 
     // Re-validate at delivery time (URL/DNS may have changed since it was saved).

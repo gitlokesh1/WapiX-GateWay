@@ -2,7 +2,12 @@ import { createApp } from './app.js';
 import { loadConfig } from './config/env.js';
 
 const config = loadConfig();
-const { app, sessions, logger, shutdown } = createApp(config);
+const { app, db, sessions, logger, shutdown } = createApp(config);
+
+// Wait for DB schema migration (PostgreSQL in production) before accepting
+// traffic, so the first request never races table creation.
+await db.ready;
+logger.info(`database ready (${db.dialect})`);
 
 const server = app.listen(config.PORT, () => {
   logger.info(`WhatsApp gateway listening on port ${config.PORT}`);

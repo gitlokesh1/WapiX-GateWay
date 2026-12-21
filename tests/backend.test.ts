@@ -14,7 +14,7 @@ async function boot(nodeEnv = 'test') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-test-'));
   const config = loadConfig({
     NODE_ENV: nodeEnv, JWT_SECRET: 'test-secret-1234567890-abcdefghij',
-    DATA_DIR: dir, DATABASE_PATH: path.join(dir, 'test.db'), LOG_LEVEL: 'silent',
+    DATA_DIR: dir, DATABASE_PATH: path.join(dir, 'test.db'), DATABASE_URL: '', LOG_LEVEL: 'silent',
   });
   const ctx = createApp(config);
   const server = ctx.app.listen(0);
@@ -190,9 +190,9 @@ test('app flow + tenant isolation / IDOR + revoke + idempotency + validation', a
     assert.equal(badPhone.status, 400);
 
     // Plan limit: fill tenant B's free quota, next send -> 429
-    db.run('UPDATE plans SET monthly_message_limit = 1 WHERE id = ?', 'free');
+    await db.run('UPDATE plans SET monthly_message_limit = 1 WHERE id = ?', 'free');
     const now = new Date().toISOString();
-    db.run(
+    await db.run(
       "INSERT INTO messages (id, tenant_id, recipient, text, status, created_at, updated_at) VALUES (?,?,?,?,'sent',?,?)",
       'quota-msg-1', b.tenant.id, '919999999999', 'x', now, now,
     );
@@ -210,7 +210,7 @@ test('webhook SSRF blocked in production mode via API', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-test-'));
   const config = loadConfig({
     NODE_ENV: 'production', JWT_SECRET: 'x'.repeat(40),
-    DATA_DIR: dir, DATABASE_PATH: path.join(dir, 'test.db'), LOG_LEVEL: 'silent',
+    DATA_DIR: dir, DATABASE_PATH: path.join(dir, 'test.db'), DATABASE_URL: '', LOG_LEVEL: 'silent',
     CORS_ORIGIN: 'https://dashboard.example.com',
   });
   const ctx = createApp(config);
@@ -237,7 +237,7 @@ test('admin panel: guard, plan change, disabled tenant blocked', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-admin-test-'));
   const config = loadConfig({
     NODE_ENV: 'test', JWT_SECRET: 'test-secret-1234567890-abcdefghij',
-    DATA_DIR: dir, DATABASE_PATH: path.join(dir, 'test.db'), LOG_LEVEL: 'silent',
+    DATA_DIR: dir, DATABASE_PATH: path.join(dir, 'test.db'), DATABASE_URL: '', LOG_LEVEL: 'silent',
     ADMIN_EMAILS: 'admin@example.com',
   });
   const ctx = createApp(config);
@@ -382,7 +382,7 @@ test('pairing code: validation, auth, disabled, stubbed socket, rate limit', asy
     assert.equal(res.status, 409);
 
     // Disabled tenant -> 403
-    db.run('UPDATE tenants SET disabled = 1 WHERE id = ?', b.tenant.id);
+    await db.run('UPDATE tenants SET disabled = 1 WHERE id = ?', b.tenant.id);
     res = await post({ phone: '919999999999' }, b.token);
     assert.equal(res.status, 403);
   } finally { await close(); }

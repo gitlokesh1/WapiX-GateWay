@@ -17,14 +17,15 @@ export function apiKeyRoutes(config: Config, db: Database) {
     if (!parsed.success) throw new HttpError(400, 'Invalid input');
     const { key, prefix } = generateApiKey();
     const id = newId();
-    db.transaction(() => {
-      const active = db.get(
+    await db.transaction(async (tx) => {
+      await tx.lockKey(`api-keys:${req.tenantId}`);
+      const active = (await tx.get(
         'SELECT COUNT(*) AS c FROM api_keys WHERE tenant_id = ? AND revoked_at IS NULL', req.tenantId,
-      ).c;
+      )).c;
       if (active >= MAX_ACTIVE_KEYS) {
         throw new HttpError(429, `Maximum ${MAX_ACTIVE_KEYS} active API keys. Revoke an old key first.`);
       }
-      db.run('INSERT INTO api_keys (id, tenant_id, name, prefix, key_hash, created_at) VALUES (?,?,?,?,?,?)',
+      await tx.run('INSERT INTO api_keys (id, tenant_id, name, prefix, key_hash, created_at) VALUES (?,?,?,?,?,?)',
         id, req.tenantId, parsed.data.name, prefix, hashApiKey(key), nowIso());
     });
     // Full key is shown only once. Only its hash is stored.
@@ -32,7 +33,7 @@ export function apiKeyRoutes(config: Config, db: Database) {
   }));
 
   router.get('/', asyncRoute(async (req, res) => {
-    const keys = db.all(
+    const keys = await db.all(
       'SELECT id, name, prefix, created_at, last_used_at, revoked_at FROM api_keys WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 100',
       req.tenantId,
     );
@@ -41,7 +42,7 @@ export function apiKeyRoutes(config: Config, db: Database) {
 
   router.delete('/:id', asyncRoute(async (req, res) => {
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(req.params.id)) throw new HttpError(404, 'API key not found');
-    const result: any = db.run(
+    const result: any = await db.run(
       'UPDATE api_keys SET revoked_at = ? WHERE id = ? AND tenant_id = ? AND revoked_at IS NULL',
       nowIso(), req.params.id, req.tenantId,
     );

@@ -22,16 +22,16 @@ export function adminRoutes(config: Config, db: Database) {
   };
 
   router.get('/stats', asyncRoute(async (_req, res) => {
-    const users = db.get('SELECT COUNT(*) AS c FROM users').c;
-    const tenants = db.get('SELECT COUNT(*) AS c FROM tenants').c;
-    const disabledTenants = db.get('SELECT COUNT(*) AS c FROM tenants WHERE disabled = 1').c;
-    const messagesThisMonth = db.get(
+    const users = (await db.get('SELECT COUNT(*) AS c FROM users')).c;
+    const tenants = (await db.get('SELECT COUNT(*) AS c FROM tenants')).c;
+    const disabledTenants = (await db.get('SELECT COUNT(*) AS c FROM tenants WHERE disabled = 1')).c;
+    const messagesThisMonth = (await db.get(
       `SELECT COUNT(*) AS c FROM messages WHERE created_at >= ?
        AND status IN ('queued','sending','sent')`, monthStartIso(),
-    ).c;
-    const messagesTotal = db.get('SELECT COUNT(*) AS c FROM messages').c;
-    const activeSessions = db.get("SELECT COUNT(*) AS c FROM sessions WHERE status = 'open'").c;
-    const tenantsByPlan = db.all(
+    )).c;
+    const messagesTotal = (await db.get('SELECT COUNT(*) AS c FROM messages')).c;
+    const activeSessions = (await db.get("SELECT COUNT(*) AS c FROM sessions WHERE status = 'open'")).c;
+    const tenantsByPlan = await db.all(
       'SELECT plan_id AS plan, COUNT(*) AS count FROM tenants GROUP BY plan_id ORDER BY plan_id',
     );
     res.json({
@@ -51,33 +51,35 @@ export function adminRoutes(config: Config, db: Database) {
     const like = search ? `%${search.replace(/[%_]/g, '')}%` : null;
     const where = like ? 'WHERE (t.name LIKE ? OR u.email LIKE ?)' : '';
     const params: any[] = like ? [like, like] : [];
-    const total = db.get(
+    const total = (await db.get(
       `SELECT COUNT(*) AS c FROM tenants t JOIN users u ON u.id = t.user_id ${where}`, ...params,
-    ).c;
-    const tenants = db.all(
+    )).c;
+    const tenants = (await db.all(
       `SELECT t.id, t.name, t.plan_id AS plan, t.disabled, t.created_at,
               u.email AS owner_email, u.role AS owner_role,
               p.monthly_message_limit AS monthly_limit,
               COALESCE(s.status, 'closed') AS session_status, s.phone AS session_phone,
-              (SELECT COUNT(*) FROM messages m WHERE m.tenant_id = t.id
-                 AND m.created_at >= ? AND m.status IN ('queued','sending','sent')) AS used_this_month
+              COALESCE(mu.used, 0) AS used_this_month
        FROM tenants t
        JOIN users u ON u.id = t.user_id
        JOIN plans p ON p.id = t.plan_id
        LEFT JOIN sessions s ON s.tenant_id = t.id
+       LEFT JOIN (SELECT tenant_id, COUNT(*) AS used FROM messages
+                    WHERE created_at >= ? AND status IN ('queued','sending','sent')
+                    GROUP BY tenant_id) mu ON mu.tenant_id = t.id
        ${where}
        ORDER BY t.created_at DESC LIMIT ? OFFSET ?`,
       monthStartIso(), ...params, limit, offset,
-    ).map((t: any) => ({ ...t, disabled: Boolean(t.disabled) }));
+    )).map((t: any) => ({ ...t, disabled: Boolean(t.disabled) }));
     res.json({ tenants, pagination: { limit, offset, total } });
   }));
 
   router.patch('/tenants/:id/plan', asyncRoute(async (req, res) => {
     const parsed = z.object({ plan: z.string().trim().min(1).max(40) }).strict().safeParse(req.body);
     if (!parsed.success) throw new HttpError(400, 'Invalid plan');
-    const plan = db.get('SELECT id FROM plans WHERE id = ?', parsed.data.plan);
+    const plan = await db.get('SELECT id FROM plans WHERE id = ?', parsed.data.plan);
     if (!plan) throw new HttpError(400, 'Unknown plan');
-    const result: any = db.run('UPDATE tenants SET plan_id = ? WHERE id = ?', parsed.data.plan, req.params.id);
+    const result: any = await db.run('UPDATE tenants SET plan_id = ? WHERE id = ?', parsed.data.plan, req.params.id);
     if (!result.changes) throw new HttpError(404, 'Tenant not found');
     res.json({ ok: true, tenantId: req.params.id, plan: parsed.data.plan });
   }));
@@ -85,7 +87,7 @@ export function adminRoutes(config: Config, db: Database) {
   router.patch('/tenants/:id/disabled', asyncRoute(async (req, res) => {
     const parsed = z.object({ disabled: z.boolean() }).strict().safeParse(req.body);
     if (!parsed.success) throw new HttpError(400, 'disabled must be a boolean');
-    const result: any = db.run(
+    const result: any = await db.run(
       'UPDATE tenants SET disabled = ? WHERE id = ?', parsed.data.disabled ? 1 : 0, req.params.id,
     );
     if (!result.changes) throw new HttpError(404, 'Tenant not found');

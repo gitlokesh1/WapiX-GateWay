@@ -7,6 +7,9 @@ const schema = z.object({
   JWT_SECRET: z.string().min(16).default('dev-only-change-me-secret-123456'),
   DATA_DIR: z.string().min(1).default(path.resolve('data')),
   DATABASE_PATH: z.string().optional(),
+  // When set (Render production), PostgreSQL is used and users/data survive
+  // restarts. Empty/unset = local SQLite file (dev/tests).
+  DATABASE_URL: z.string().optional(),
   // Comma-separated allowlist. Empty = no cross-origin browser access.
   CORS_ORIGIN: z.string().default(''),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
@@ -15,7 +18,7 @@ const schema = z.object({
   ADMIN_EMAILS: z.string().default(''),
 });
 
-export type Config = z.infer<typeof schema> & { databasePath: string; corsOrigins: string[]; adminEmails: string[] };
+export type Config = z.infer<typeof schema> & { databasePath: string; databaseUrl?: string; corsOrigins: string[]; adminEmails: string[] };
 
 export function loadConfig(overrides: Partial<Record<string, string>> = {}): Config {
   const parsed = schema.parse({ ...process.env, ...overrides });
@@ -34,5 +37,6 @@ export function loadConfig(overrides: Partial<Record<string, string>> = {}): Con
     corsOrigins,
     adminEmails,
     databasePath: parsed.DATABASE_PATH ?? path.join(parsed.DATA_DIR, 'gateway.db'),
+    databaseUrl: parsed.DATABASE_URL?.trim() ? parsed.DATABASE_URL.trim() : undefined,
   };
 }
