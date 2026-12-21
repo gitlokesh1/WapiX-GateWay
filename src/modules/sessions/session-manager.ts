@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import makeWASocket, { DisconnectReason } from '@whiskeysockets/baileys';
+import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
 // Ready-made middleware only. We do NOT write our own anti-ban logic.
 import { wrapSocket } from 'baileys-antiban';
 import type { Config } from '../../config/env.js';
@@ -655,8 +655,22 @@ export class SessionManager {
     if (!(await getSessionRow(this.db, tenantId, sessionId).catch(() => null))) {
       throw new SessionError(404, 'Session not found');
     }
+    // Report the current WhatsApp Web version: a stale bundled version
+    // can get every connection refused (405) after WhatsApp updates.
+    // Best-effort with a short timeout; fall back to the library default.
+    let version: [number, number, number] | undefined;
+    if (this.config.NODE_ENV !== 'test') {
+      try {
+        const fetched = await Promise.race([
+          fetchLatestBaileysVersion(),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000)),
+        ]);
+        if (Array.isArray(fetched?.version)) version = fetched.version as [number, number, number];
+      } catch { /* library default version */ }
+    }
     const rawSock = this.makeSocketFn({
       auth: state,
+      ...(version ? { version } : {}),
       logger: pino({ level: 'silent' }) as any,
       printQRInTerminal: false,
     });
@@ -722,7 +736,22 @@ export class SessionManager {
         session.qrDataUrl = undefined;
         session.qrExpiresAt = undefined;
         this.setStatus(row, 'closed');
-        const loggedOut = lastDisconnect?.error?.output?.statusCode === DisconnectReason.loggedOut;
+        const disconnectCode = lastDisconnect?.error?.output?.statusCode;
+        // Always log the code: without it a dead session is undiagnosable
+        // (401 device removed vs 440 conflict vs 403 forbidden vs 515).
+        console.warn('whatsapp session closed', tenantId, sessionId, 'code', disconnectCode ?? 'unknown');
+        const loggedOut = disconnectCode === DisconnectReason.loggedOut;
+        // 440 connectionReplaced: another instance/process opened this
+        // same session (e.g. Render deploy overlap: old + new instance
+        // both restore). Reconnecting here starts a fight — each side
+        // kicks the other, and repeated conflicts can escalate to
+        // WhatsApp removing the linked device. Baileys docs: do not
+        // reconnect. 403 forbidden / 411 multideviceMismatch likewise
+        // will not heal by reconnecting and only add abuse signals.
+        const doNotReconnect = loggedOut
+          || disconnectCode === DisconnectReason.connectionReplaced
+          || disconnectCode === DisconnectReason.forbidden
+          || disconnectCode === DisconnectReason.multideviceMismatch;
         if (loggedOut) {
           // WhatsApp unlinked this device: stored creds are dead. Clear them
           // so status/canRestart are honest and the user pairs fresh.
@@ -733,7 +762,7 @@ export class SessionManager {
           ).catch(() => undefined);
           session.phone = null;
         }
-        const shouldReconnect = !loggedOut && !session.intentionalClose && !this.shuttingDown;
+        const shouldReconnect = !doNotReconnect && !session.intentionalClose && !this.shuttingDown;
         if (!shouldReconnect) {
           if (this.sessions.get(sessionId) === session) this.sessions.delete(sessionId);
           return;

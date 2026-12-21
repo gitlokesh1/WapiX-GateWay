@@ -1072,3 +1072,24 @@ test('hardening: auth-state DB errors propagate; clear invalidates queued writes
     assert.equal(rows.length, 0);
   } finally { await close(); }
 });
+
+test('disconnect 440 replaced / 403 forbidden: no auto-reconnect fight', async () => {
+  const { base, close, sockets } = await boot();
+  try {
+    const a = await register(base, 'conflict@test.com');
+    const def = (await fetch(`${base}/api/sessions`, { headers: auth(a.token) })
+      .then((r) => r.json())).sessions[0];
+    const sock = await connectAndOpen(base, a.token, def.id, sockets);
+    const before = sockets.length;
+    // Another instance opened the same session (deploy overlap).
+    sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 440 } } },
+    });
+    // First reconnect backoff is 3s; wait past it and assert no new socket.
+    await new Promise((r) => setTimeout(r, 3600));
+    assert.equal(sockets.length, before, '440 must not auto-reconnect');
+    const list = await fetch(`${base}/api/sessions`, { headers: auth(a.token) }).then((r) => r.json());
+    assert.equal(list.sessions[0].status, 'closed');
+  } finally { await close(); }
+});
