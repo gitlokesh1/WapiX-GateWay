@@ -26,10 +26,11 @@ export function authRoutes(config: Config, db: Database) {
     const userId = newId();
     const tenantId = newId();
     const passwordHash = hashPassword(password);
+    const role = config.adminEmails.includes(email) ? 'admin' : 'customer';
     try {
       db.transaction(() => {
-        db.run('INSERT INTO users (id, email, password_hash, created_at) VALUES (?,?,?,?)',
-          userId, email, passwordHash, nowIso());
+        db.run('INSERT INTO users (id, email, password_hash, role, created_at) VALUES (?,?,?,?,?)',
+          userId, email, passwordHash, role, nowIso());
         db.run("INSERT INTO tenants (id, user_id, name, plan_id, created_at) VALUES (?,?,?,'free',?)",
           tenantId, userId, businessName, nowIso());
       });
@@ -38,7 +39,7 @@ export function authRoutes(config: Config, db: Database) {
       throw err;
     }
     const token = signToken({ sub: userId, tenantId }, config.JWT_SECRET);
-    res.status(201).json({ token, user: { id: userId, email }, tenant: { id: tenantId, name: businessName, plan: 'free' } });
+    res.status(201).json({ token, user: { id: userId, email, role }, tenant: { id: tenantId, name: businessName, plan: 'free' } });
   }));
 
   router.post('/login', authLimiter, asyncRoute(async (req, res) => {
@@ -50,13 +51,18 @@ export function authRoutes(config: Config, db: Database) {
     if (!user || !ok) throw new HttpError(401, 'Wrong email or password');
     const tenant = db.get('SELECT * FROM tenants WHERE user_id = ?', user.id);
     if (!tenant) throw new HttpError(401, 'Wrong email or password');
+    let role = user.role ?? 'customer';
+    if (role !== 'admin' && config.adminEmails.includes(String(user.email).toLowerCase())) {
+      db.run("UPDATE users SET role = 'admin' WHERE id = ?", user.id);
+      role = 'admin';
+    }
     const token = signToken({ sub: user.id, tenantId: tenant.id }, config.JWT_SECRET);
-    res.json({ token, user: { id: user.id, email: user.email }, tenant: { id: tenant.id, name: tenant.name, plan: tenant.plan_id } });
+    res.json({ token, user: { id: user.id, email: user.email, role }, tenant: { id: tenant.id, name: tenant.name, plan: tenant.plan_id, disabled: Boolean(tenant.disabled) } });
   }));
 
   router.get('/me', requireJwt(config, db), asyncRoute(async (req, res) => {
-    const user = db.get('SELECT id, email, created_at FROM users WHERE id = ?', req.userId);
-    const tenant = db.get('SELECT id, name, plan_id, webhook_url, created_at FROM tenants WHERE id = ? AND user_id = ?', req.tenantId, req.userId);
+    const user = db.get('SELECT id, email, role, created_at FROM users WHERE id = ?', req.userId);
+    const tenant = db.get('SELECT id, name, plan_id, webhook_url, disabled, created_at FROM tenants WHERE id = ? AND user_id = ?', req.tenantId, req.userId);
     if (!user || !tenant) throw new HttpError(404, 'Account not found');
     res.json({ user, tenant });
   }));

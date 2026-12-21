@@ -232,3 +232,109 @@ test('webhook SSRF blocked in production mode via API', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('admin panel: guard, plan change, disabled tenant blocked', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-admin-test-'));
+  const config = loadConfig({
+    NODE_ENV: 'test', JWT_SECRET: 'test-secret-1234567890-abcdefghij',
+    DATA_DIR: dir, DATABASE_PATH: path.join(dir, 'test.db'), LOG_LEVEL: 'silent',
+    ADMIN_EMAILS: 'admin@example.com',
+  });
+  const ctx = createApp(config);
+  const server = ctx.app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as any).port}`;
+  try {
+    const admin = await register(base, 'admin@example.com');
+    const customer = await register(base, 'customer@example.com');
+    assert.equal(admin.user.role, 'admin');
+    assert.equal(customer.user.role, 'customer');
+
+    // Non-admin is forbidden, anonymous is unauthorized.
+    let res = await fetch(`${base}/api/admin/stats`, {
+      headers: { authorization: `Bearer ${customer.token}` },
+    });
+    assert.equal(res.status, 403);
+    res = await fetch(`${base}/api/admin/stats`);
+    assert.equal(res.status, 401);
+
+    // Admin can see stats + tenants.
+    res = await fetch(`${base}/api/admin/stats`, {
+      headers: { authorization: `Bearer ${admin.token}` },
+    });
+    assert.equal(res.status, 200);
+    const stats = await res.json();
+    assert.equal(stats.tenants, 2);
+    assert.equal(stats.users, 2);
+
+    res = await fetch(`${base}/api/admin/tenants`, {
+      headers: { authorization: `Bearer ${admin.token}` },
+    });
+    assert.equal(res.status, 200);
+    const { tenants } = await res.json();
+    const cust = tenants.find((t: any) => t.owner_email === 'customer@example.com');
+    assert.ok(cust);
+    assert.equal(cust.plan, 'free');
+    assert.equal(cust.disabled, false);
+
+    // Admin changes plan; customer usage reflects it.
+    res = await fetch(`${base}/api/admin/tenants/${cust.id}/plan`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${admin.token}` },
+      body: JSON.stringify({ plan: 'basic' }),
+    });
+    assert.equal(res.status, 200);
+    res = await fetch(`${base}/api/usage`, {
+      headers: { authorization: `Bearer ${customer.token}` },
+    });
+    assert.equal((await res.json()).monthlyLimit, 5000);
+
+    // Unknown plan rejected.
+    res = await fetch(`${base}/api/admin/tenants/${cust.id}/plan`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${admin.token}` },
+      body: JSON.stringify({ plan: 'nope' }),
+    });
+    assert.equal(res.status, 400);
+
+    // Disable customer: send + session connect are blocked with 403.
+    res = await fetch(`${base}/api/admin/tenants/${cust.id}/disabled`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${admin.token}` },
+      body: JSON.stringify({ disabled: true }),
+    });
+    assert.equal(res.status, 200);
+
+    const key = await makeKey(base, customer.token);
+    res = await fetch(`${base}/api/send-message`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': key.apiKey },
+      body: JSON.stringify({ to: '919999999999', text: 'hi', recipientOptIn: true }),
+    });
+    assert.equal(res.status, 403);
+
+    res = await fetch(`${base}/api/sessions/connect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${customer.token}` },
+      body: JSON.stringify({}),
+    });
+    assert.equal(res.status, 403);
+
+    // Re-enable restores normal behaviour (send now fails only for no session = 409).
+    res = await fetch(`${base}/api/admin/tenants/${cust.id}/disabled`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${admin.token}` },
+      body: JSON.stringify({ disabled: false }),
+    });
+    assert.equal(res.status, 200);
+    res = await fetch(`${base}/api/send-message`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${customer.token}` },
+      body: JSON.stringify({ to: '919999999999', text: 'hi', recipientOptIn: true }),
+    });
+    assert.equal(res.status, 409); // JWT send allowed for dashboard; no WhatsApp session
+  } finally {
+    server.close();
+    await ctx.shutdown().catch(() => undefined);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

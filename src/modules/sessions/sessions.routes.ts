@@ -12,6 +12,8 @@ export function sessionRoutes(config: Config, db: Database, sessions: SessionMan
   router.use(requireJwtOrApiKey(config, db));
 
   router.post('/connect', asyncRoute(async (req, res) => {
+    const tenant = db.get('SELECT disabled FROM tenants WHERE id = ?', req.tenantId);
+    if (tenant?.disabled) throw new HttpError(403, 'This account is disabled. Contact support.');
     await sessions.start(req.tenantId!);
     // Wait briefly for a QR/open event instead of a blind fixed sleep.
     const deadline = Date.now() + 5000;

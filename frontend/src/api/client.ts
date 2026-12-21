@@ -1,0 +1,120 @@
+const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '')
+  ?? 'http://localhost:3000';
+
+export const TOKEN_KEY = 'wapix_token';
+
+export interface User { id: string; email: string; role: 'customer' | 'admin' | string; created_at?: string }
+export interface Tenant {
+  id: string; name: string; plan_id?: string; plan?: string;
+  webhook_url?: string | null; disabled?: boolean | number; created_at?: string;
+}
+export interface AuthResponse { token: string; user: User; tenant: Tenant }
+export interface Usage { plan: string; monthlyLimit: number; usedThisMonth: number; remaining: number }
+export interface Plan { id: string; name: string; monthly_message_limit: number; price_inr: number }
+export interface ApiKeyRow {
+  id: string; name: string; prefix: string;
+  created_at: string; last_used_at: string | null; revoked_at: string | null;
+}
+export interface SessionStatus {
+  status: 'connecting' | 'qr' | 'open' | 'closed' | string;
+  phone: string | null; qrDataUrl: string | null; qrExpiresAt: string | null;
+  antibanStats?: unknown; updatedAt?: string | null;
+}
+export interface MessageRow {
+  id: string; recipient: string; text: string; status: string;
+  provider_message_id: string | null; error: string | null; attempts: number;
+  created_at: string; updated_at: string;
+}
+export interface AdminStats {
+  users: number; tenants: number; disabledTenants: number;
+  messagesThisMonth: number; messagesTotal: number; activeSessions: number;
+  tenantsByPlan: { plan: string; count: number }[];
+}
+export interface AdminTenant {
+  id: string; name: string; plan: string; disabled: boolean; created_at: string;
+  owner_email: string; owner_role: string; monthly_limit: number;
+  session_status: string; session_phone: string | null; used_this_month: number;
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = localStorage.getItem(TOKEN_KEY);
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (token) headers.authorization = `Bearer ${token}`;
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, { ...options, headers });
+  } catch {
+    throw new ApiError(0, `Cannot reach the Wapix server at ${API_URL}. Is the backend running?`);
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+      localStorage.removeItem(TOKEN_KEY);
+      if (!window.location.pathname.startsWith('/login')) window.location.href = '/login';
+    }
+    throw new ApiError(res.status, data?.error ?? `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+const post = <T,>(path: string, body?: unknown) =>
+  request<T>(path, { method: 'POST', body: JSON.stringify(body ?? {}) });
+
+export const api = {
+  register: (email: string, password: string, businessName: string) =>
+    post<AuthResponse>('/api/auth/register', { email, password, businessName }),
+  login: (email: string, password: string) =>
+    post<AuthResponse>('/api/auth/login', { email, password }),
+  me: () => request<{ user: User; tenant: Tenant }>('/api/auth/me'),
+  plans: () => request<{ plans: Plan[] }>('/api/plans'),
+  usage: () => request<Usage>('/api/usage'),
+
+  sessionStatus: () => request<SessionStatus>('/api/sessions/status'),
+  sessionConnect: () => post<SessionStatus>('/api/sessions/connect'),
+  sessionDisconnect: (logout: boolean) => post<{ ok: boolean }>('/api/sessions/disconnect', { logout }),
+
+  listApiKeys: () => request<{ apiKeys: ApiKeyRow[] }>('/api/api-keys'),
+  createApiKey: (name: string) =>
+    post<{ id: string; name: string; prefix: string; apiKey: string; warning: string }>('/api/api-keys', { name }),
+  revokeApiKey: (id: string) => request<{ ok: boolean }>(`/api/api-keys/${id}`, { method: 'DELETE' }),
+
+  sendMessage: (to: string, text: string) =>
+    post<{ ok: boolean; messageId: string; status: string }>('/api/send-message',
+      { to, text, recipientOptIn: true }),
+  messages: (limit: number, offset: number, status?: string) => {
+    const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (status) q.set('status', status);
+    return request<{ messages: MessageRow[]; pagination: { limit: number; offset: number; total: number } }>(
+      `/api/messages?${q.toString()}`);
+  },
+
+  saveWebhook: (url: string, secret?: string) =>
+    request<{ ok: boolean; webhookUrl: string; webhookSecret: string }>('/api/tenant/webhook', {
+      method: 'PUT', body: JSON.stringify(secret ? { url, secret } : { url }),
+    }),
+  deleteWebhook: () => request<{ ok: boolean }>('/api/tenant/webhook', { method: 'DELETE' }),
+
+  adminStats: () => request<AdminStats>('/api/admin/stats'),
+  adminTenants: (limit: number, offset: number, search?: string) => {
+    const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (search) q.set('search', search);
+    return request<{ tenants: AdminTenant[]; pagination: { limit: number; offset: number; total: number } }>(
+      `/api/admin/tenants?${q.toString()}`);
+  },
+  adminSetPlan: (tenantId: string, plan: string) =>
+    request<{ ok: boolean }>(`/api/admin/tenants/${tenantId}/plan`, {
+      method: 'PATCH', body: JSON.stringify({ plan }),
+    }),
+  adminSetDisabled: (tenantId: string, disabled: boolean) =>
+    request<{ ok: boolean }>(`/api/admin/tenants/${tenantId}/disabled`, {
+      method: 'PATCH', body: JSON.stringify({ disabled }),
+    }),
+};

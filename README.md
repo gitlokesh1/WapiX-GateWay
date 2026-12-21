@@ -180,3 +180,69 @@ To go live later: change `plan: free` to `plan: starter`, add:
 ```
 
 and set `DATA_DIR=/var/data` and `DATABASE_PATH=/var/data/gateway.db`.
+
+## Frontend — landing page, customer dashboard, admin panel (v0.4)
+
+React + Vite + TypeScript + Ant Design (ConfigProvider theme: Wapix purple
+`#5b00e6`, yellow `#f5a800`), in `frontend/`. One app, three areas:
+
+| Route | Area |
+|---|---|
+| `/` | Landing page: hero, features, how it works, pricing (from `/api/plans`), FAQ |
+| `/login`, `/register` | Customer auth (backend JWT) |
+| `/app` | Customer dashboard: overview + usage |
+| `/app/connect` | Connect WhatsApp: QR display, status polling, disconnect/logout |
+| `/app/api-keys` | Create/list/revoke API keys (full key shown once) |
+| `/app/send` | Send test message (opt-in checkbox required) |
+| `/app/messages` | Message history (server pagination + status filter) |
+| `/app/webhook` | Webhook URL/secret settings |
+| `/app/plans` | Current plan + usage (upgrade = coming soon, no fake payment) |
+| `/admin` | WapiX Admin overview (admin role only): users, tenants, messages, sessions |
+| `/admin/customers` | Customers table: search, change plan, enable/disable tenant |
+
+### Run locally (two terminals)
+
+```bash
+# Terminal 1 — backend on http://localhost:3000
+cp .env.example .env
+# edit .env: set CORS_ORIGIN=http://localhost:5173
+#            set ADMIN_EMAILS=you@example.com  (your admin login email)
+npm install
+npm run dev
+
+# Terminal 2 — frontend on http://localhost:5173
+cd frontend
+cp .env.example .env   # VITE_API_URL=http://localhost:3000
+npm install
+npm run dev
+```
+
+Open http://localhost:5173 — register, connect WhatsApp by QR, create an API key.
+If your email is in `ADMIN_EMAILS`, you get the admin role on register/login and
+land on `/admin` after login. Existing accounts are promoted on next login.
+
+### Admin APIs (backend, JWT + admin role)
+
+```http
+GET   /api/admin/stats
+GET   /api/admin/tenants?limit=100&offset=0&search=
+PATCH /api/admin/tenants/:id/plan      { "plan": "basic" }
+PATCH /api/admin/tenants/:id/disabled  { "disabled": true }
+```
+
+Non-admins get `403`. A disabled tenant cannot send messages or connect a
+WhatsApp session (`403`), but can still log in and view the dashboard.
+
+Dashboard send/messages also accept the dashboard JWT (in addition to
+`x-api-key`), so customers can test from the UI without pasting an API key.
+Tenant is always resolved server-side; isolation is unchanged.
+
+### Deploy notes (Render)
+
+- Backend stays as-is: `render.yaml`, free plan, testing phase (see above).
+- Frontend later: deploy `frontend/` as a separate Render **Static Site**
+  (build: `npm run build`, publish: `dist`), set `VITE_API_URL` to the backend
+  URL, and set backend `CORS_ORIGIN` to the frontend origin (never `*` in prod).
+  Add a rewrite rule `/* -> /index.html` for client-side routing.
+- Free-plan limits still apply: backend sleeps, DB/sessions reset on restart.
+  Move to paid plan + disk (or Postgres) before real customers.

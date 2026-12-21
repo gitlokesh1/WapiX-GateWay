@@ -3,6 +3,7 @@ import pino from 'pino';
 import type { Config } from './config/env.js';
 import { Database } from './db/database.js';
 import { errorHandler, rateLimit, requestId, securityAndCors } from './middleware/auth.js';
+import { adminRoutes } from './modules/admin/admin.routes.js';
 import { apiKeyRoutes } from './modules/api-keys/api-keys.routes.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { messageRoutes } from './modules/messages/messages.routes.js';
@@ -48,7 +49,8 @@ export function createApp(config: Config) {
   app.use('/api/auth', authRoutes(config, db));
   app.use('/api/api-keys', apiKeyRoutes(config, db));
   app.use('/api/sessions', sessionRoutes(config, db, sessions));
-  app.use('/api', messageRoutes(db, sessions, queue));
+  app.use('/api', messageRoutes(config, db, sessions, queue));
+  app.use('/api/admin', adminRoutes(config, db));
   app.use('/api', tenantRoutes(config, db));
 
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));

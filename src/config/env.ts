@@ -11,13 +11,16 @@ const schema = z.object({
   CORS_ORIGIN: z.string().default(''),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   TRUST_PROXY: z.enum(['true', 'false']).default('false'),
+  // Comma-separated emails promoted to admin role on register/login.
+  ADMIN_EMAILS: z.string().default(''),
 });
 
-export type Config = z.infer<typeof schema> & { databasePath: string; corsOrigins: string[] };
+export type Config = z.infer<typeof schema> & { databasePath: string; corsOrigins: string[]; adminEmails: string[] };
 
 export function loadConfig(overrides: Partial<Record<string, string>> = {}): Config {
   const parsed = schema.parse({ ...process.env, ...overrides });
   const corsOrigins = parsed.CORS_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean);
+  const adminEmails = parsed.ADMIN_EMAILS.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
   if (parsed.NODE_ENV === 'production') {
     if (parsed.JWT_SECRET.startsWith('dev-only') || parsed.JWT_SECRET.length < 32) {
       throw new Error('JWT_SECRET must be a strong secret of at least 32 characters in production');
@@ -29,6 +32,7 @@ export function loadConfig(overrides: Partial<Record<string, string>> = {}): Con
   return {
     ...parsed,
     corsOrigins,
+    adminEmails,
     databasePath: parsed.DATABASE_PATH ?? path.join(parsed.DATA_DIR, 'gateway.db'),
   };
 }

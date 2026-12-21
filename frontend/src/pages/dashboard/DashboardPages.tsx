@@ -1,0 +1,455 @@
+import { CopyOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
+import {
+  Alert, Button, Card, Checkbox, Col, Form, Input, Modal, Popconfirm, Progress,
+  Row, Select, Space, Spin, Statistic, Table, Tag, Typography, message,
+} from 'antd';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  api, type ApiKeyRow, type MessageRow, type Plan, type SessionStatus, type Usage,
+} from '../../api/client';
+import { useAuth } from '../../auth/AuthContext';
+import { StatusTag, formatDate } from '../../components/common';
+
+const { Title, Paragraph, Text } = Typography;
+
+function useLoad<T>(fn: () => Promise<T>, deps: unknown[] = []) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const reload = useCallback(async () => {
+    setLoading(true);
+    try { setData(await fn()); setError(null); }
+    catch (err: any) { setError(err.message); }
+    finally { setLoading(false); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+  useEffect(() => { reload(); }, [reload]);
+  return { data, error, loading, reload, setData };
+}
+
+export function OverviewPage() {
+  const { tenant } = useAuth();
+  const usage = useLoad<Usage>(() => api.usage());
+  const session = useLoad<SessionStatus>(() => api.sessionStatus());
+  const percent = usage.data
+    ? Math.min(100, Math.round((usage.data.usedThisMonth / Math.max(1, usage.data.monthlyLimit)) * 100))
+    : 0;
+  return (
+    <>
+      <Title level={3}>Overview{tenant?.name ? ` — ${tenant.name}` : ''}</Title>
+      {(usage.error || session.error) && (
+        <Alert type="error" showIcon style={{ marginBottom: 16 }}
+          message={usage.error ?? session.error} />
+      )}
+      <Row gutter={[16, 16]}>
+        <Col xs={24} sm={12} lg={6}>
+          <Card loading={usage.loading}>
+            <Statistic title="Current plan" value={usage.data?.plan ?? '—'} />
+            <Link to="/app/plans">View plans</Link>
+          </Card>
+        </Col>
+        <Col xs={24} sm={12} lg={6}>
+          <Card loading={usage.loading}>
+            <Statistic title="Messages this month"
+              value={usage.data?.usedThisMonth ?? 0}
+              suffix={`/ ${usage.data?.monthlyLimit.toLocaleString('en-IN') ?? '—'}`} />
+            <Progress percent={percent} size="small" />
+          </Card>
+        </Col>
+        <Col xs={24} sm={12} lg={6}>
+          <Card loading={usage.loading}>
+            <Statistic title="Remaining" value={usage.data?.remaining ?? 0} />
+          </Card>
+        </Col>
+        <Col xs={24} sm={12} lg={6}>
+          <Card loading={session.loading}>
+            <Statistic title="WhatsApp session" valueRender={() => (
+              <Space>
+                <StatusTag status={session.data?.status ?? 'closed'} />
+                {session.data?.phone && <Text>{session.data.phone}</Text>}
+              </Space>
+            )} />
+            <Link to="/app/connect">
+              {session.data?.status === 'open' ? 'Manage connection' : 'Connect your number'}
+            </Link>
+          </Card>
+        </Col>
+      </Row>
+      <Card style={{ marginTop: 16 }} title="Quick start">
+        <ol style={{ marginBottom: 0, paddingLeft: 20, lineHeight: 2 }}>
+          <li><Link to="/app/connect">Connect your WhatsApp number</Link> by scanning the QR code.</li>
+          <li><Link to="/app/api-keys">Create an API key</Link> and save it safely.</li>
+          <li><Link to="/app/send">Send a test message</Link> to an opted-in number.</li>
+          <li>Set a <Link to="/app/webhook">webhook</Link> to receive customer replies.</li>
+        </ol>
+      </Card>
+    </>
+  );
+}
+
+export function ConnectPage() {
+  const [status, setStatus] = useState<SessionStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const timer = useRef<number | null>(null);
+
+  const refresh = useCallback(async () => {
+    try { setStatus(await api.sessionStatus()); setError(null); }
+    catch (err: any) { setError(err.message); }
+  }, []);
+
+  useEffect(() => { refresh(); }, [refresh]);
+
+  useEffect(() => {
+    if (status && (status.status === 'qr' || status.status === 'connecting')) {
+      timer.current = window.setInterval(refresh, 3000);
+      return () => { if (timer.current) window.clearInterval(timer.current); };
+    }
+  }, [status?.status, refresh]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const connect = async () => {
+    setBusy(true); setError(null);
+    try { setStatus(await api.sessionConnect()); }
+    catch (err: any) { setError(err.message); }
+    finally { setBusy(false); }
+  };
+
+  const disconnect = async (logout: boolean) => {
+    setBusy(true); setError(null);
+    try {
+      await api.sessionDisconnect(logout);
+      message.success(logout ? 'Logged out. You will need to scan QR again.' : 'Disconnected.');
+      await refresh();
+    } catch (err: any) { setError(err.message); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <>
+      <Title level={3}>Connect WhatsApp</Title>
+      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
+      <Card>
+        <Space direction="vertical" size="large" style={{ width: '100%' }}>
+          <Space>
+            <Text strong>Status:</Text>
+            <StatusTag status={status?.status ?? 'closed'} />
+            {status?.phone && <Text>Number: {status.phone}</Text>}
+            <Button icon={<ReloadOutlined />} onClick={refresh}>Refresh</Button>
+          </Space>
+
+          {status?.status === 'open' ? (
+            <>
+              <Alert type="success" showIcon
+                message="Your WhatsApp number is connected. You can now send messages via API." />
+              <Space>
+                <Button danger loading={busy} onClick={() => disconnect(false)}>Disconnect</Button>
+                <Popconfirm title="Logout this number? QR scan will be needed again."
+                  onConfirm={() => disconnect(true)}>
+                  <Button danger type="primary" loading={busy}>Logout number</Button>
+                </Popconfirm>
+              </Space>
+            </>
+          ) : (
+            <>
+              <Paragraph type="secondary" style={{ marginBottom: 0 }}>
+                Tap Connect, then on your phone open WhatsApp → Settings → Linked devices →
+                Link a device, and scan the QR code.
+              </Paragraph>
+              {status?.qrDataUrl ? (
+                <div style={{ textAlign: 'center' }}>
+                  <img src={status.qrDataUrl} alt="WhatsApp QR code"
+                    style={{ width: 280, maxWidth: '80vw', border: '1px solid #f0f0f0', borderRadius: 8 }} />
+                  <Paragraph type="secondary">
+                    QR expires soon{status.qrExpiresAt ? ` (${formatDate(status.qrExpiresAt)})` : ''}.
+                    This page refreshes automatically.
+                  </Paragraph>
+                </div>
+              ) : status?.status === 'connecting' ? (
+                <div style={{ textAlign: 'center', padding: 24 }}><Spin tip="Preparing QR code..." /></div>
+              ) : null}
+              <Button type="primary" size="large" loading={busy} onClick={connect}>
+                {status?.qrDataUrl ? 'Get new QR code' : 'Connect WhatsApp'}
+              </Button>
+            </>
+          )}
+        </Space>
+      </Card>
+    </>
+  );
+}
+
+export function ApiKeysPage() {
+  const keys = useLoad<{ apiKeys: ApiKeyRow[] }>(() => api.listApiKeys());
+  const [name, setName] = useState('Default');
+  const [busy, setBusy] = useState(false);
+  const [newKey, setNewKey] = useState<string | null>(null);
+
+  const create = async () => {
+    setBusy(true);
+    try {
+      const res = await api.createApiKey(name.trim() || 'Default');
+      setNewKey(res.apiKey);
+      await keys.reload();
+    } catch (err: any) { message.error(err.message); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <>
+      <Title level={3}>API Keys</Title>
+      <Paragraph type="secondary">
+        Use a key in the <Text code>x-api-key</Text> header when calling the Wapix API.
+        The full key is shown only once.
+      </Paragraph>
+      {keys.error && <Alert type="error" showIcon message={keys.error} style={{ marginBottom: 16 }} />}
+      <Card style={{ marginBottom: 16 }}>
+        <Space wrap>
+          <Input value={name} onChange={(e) => setName(e.target.value)}
+            placeholder="Key name, e.g. Website" style={{ width: 240 }} maxLength={80} />
+          <Button type="primary" loading={busy} onClick={create}>Create API key</Button>
+        </Space>
+      </Card>
+      <Table rowKey="id" loading={keys.loading} dataSource={keys.data?.apiKeys ?? []}
+        pagination={false} scroll={{ x: true }}
+        columns={[
+          { title: 'Name', dataIndex: 'name' },
+          { title: 'Prefix', dataIndex: 'prefix', render: (v: string) => <Text code>{v}…</Text> },
+          { title: 'Created', dataIndex: 'created_at', render: formatDate },
+          { title: 'Last used', dataIndex: 'last_used_at', render: formatDate },
+          { title: 'Status', dataIndex: 'revoked_at',
+            render: (v: string | null) => v ? <Tag color="red">revoked</Tag> : <Tag color="green">active</Tag> },
+          { title: 'Action', render: (_: unknown, row: ApiKeyRow) => row.revoked_at ? null : (
+            <Popconfirm title="Revoke this key? Apps using it will stop working."
+              onConfirm={async () => {
+                try { await api.revokeApiKey(row.id); message.success('Key revoked'); keys.reload(); }
+                catch (err: any) { message.error(err.message); }
+              }}>
+              <Button danger size="small" icon={<DeleteOutlined />}>Revoke</Button>
+            </Popconfirm>
+          ) },
+        ]} />
+      <Modal open={Boolean(newKey)} title="Save your API key now" footer={null}
+        onCancel={() => setNewKey(null)} maskClosable={false}>
+        <Alert type="warning" showIcon style={{ marginBottom: 16 }}
+          message="This key will not be shown again. Copy it and store it safely." />
+        <Space.Compact style={{ width: '100%' }}>
+          <Input readOnly value={newKey ?? ''} />
+          <Button icon={<CopyOutlined />} onClick={async () => {
+            await navigator.clipboard.writeText(newKey ?? '');
+            message.success('API key copied');
+          }}>Copy</Button>
+        </Space.Compact>
+        <Button type="primary" block style={{ marginTop: 16 }} onClick={() => setNewKey(null)}>
+          I have saved it
+        </Button>
+      </Modal>
+    </>
+  );
+}
+
+export function SendMessagePage() {
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <>
+      <Title level={3}>Send test message</Title>
+      <Paragraph type="secondary">
+        Your WhatsApp number must be <Link to="/app/connect">connected</Link> first.
+        Send only to people who opted in or messaged you first.
+      </Paragraph>
+      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
+      {result && (
+        <Alert type="success" showIcon style={{ marginBottom: 16 }} message={result}
+          action={<Link to="/app/messages">View messages</Link>} />
+      )}
+      <Card style={{ maxWidth: 640 }}>
+        <Form layout="vertical" onFinish={async (values) => {
+          setBusy(true); setError(null); setResult(null);
+          try {
+            const res = await api.sendMessage(values.to, values.text);
+            setResult(`Message queued (ID: ${res.messageId}). Status will update in Messages.`);
+          } catch (err: any) { setError(err.message); }
+          finally { setBusy(false); }
+        }}>
+          <Form.Item name="to" label="Phone number with country code"
+            rules={[{ required: true, message: 'Enter number, e.g. 919999999999' }]}>
+            <Input placeholder="919999999999" />
+          </Form.Item>
+          <Form.Item name="text" label="Message"
+            rules={[{ required: true, message: 'Write a message' }, { max: 4096 }]}>
+            <Input.TextArea rows={4} placeholder="Hello! Your order is shipped." />
+          </Form.Item>
+          <Form.Item name="optIn" valuePropName="checked"
+            rules={[{ validator: (_r, v) => v ? Promise.resolve()
+              : Promise.reject(new Error('Please confirm the recipient opted in')) }]}>
+            <Checkbox>This person opted in or messaged us first</Checkbox>
+          </Form.Item>
+          <Button type="primary" htmlType="submit" loading={busy}>Send message</Button>
+        </Form>
+      </Card>
+    </>
+  );
+}
+
+export function MessagesPage() {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [status, setStatus] = useState<string | undefined>(undefined);
+  const [data, setData] = useState<{ messages: MessageRow[]; total: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const reload = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.messages(pageSize, (page - 1) * pageSize, status);
+      setData({ messages: res.messages, total: res.pagination.total });
+      setError(null);
+    } catch (err: any) { setError(err.message); }
+    finally { setLoading(false); }
+  }, [page, pageSize, status]);
+
+  useEffect(() => { reload(); }, [reload]);
+
+  return (
+    <>
+      <Title level={3}>Messages</Title>
+      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
+      <Space style={{ marginBottom: 16 }} wrap>
+        <Select allowClear placeholder="All statuses" style={{ width: 180 }} value={status}
+          onChange={(v) => { setStatus(v); setPage(1); }}
+          options={['queued', 'sending', 'sent', 'failed', 'blocked']
+            .map((s) => ({ value: s, label: s }))} />
+        <Button icon={<ReloadOutlined />} onClick={reload}>Refresh</Button>
+      </Space>
+      <Table rowKey="id" loading={loading} dataSource={data?.messages ?? []} scroll={{ x: true }}
+        pagination={{
+          current: page, pageSize, total: data?.total ?? 0, showSizeChanger: true,
+          onChange: (p, ps) => { setPage(p); setPageSize(ps); },
+        }}
+        columns={[
+          { title: 'To', dataIndex: 'recipient' },
+          { title: 'Message', dataIndex: 'text', ellipsis: true },
+          { title: 'Status', dataIndex: 'status', render: (v: string) => <StatusTag status={v} /> },
+          { title: 'Attempts', dataIndex: 'attempts' },
+          { title: 'Error', dataIndex: 'error', ellipsis: true,
+            render: (v: string | null) => v ?? '—' },
+          { title: 'Created', dataIndex: 'created_at', render: formatDate },
+        ]} />
+    </>
+  );
+}
+
+export function WebhookPage() {
+  const { tenant, refresh } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [savedSecret, setSavedSecret] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  return (
+    <>
+      <Title level={3}>Webhook</Title>
+      <Paragraph type="secondary">
+        When a customer replies on WhatsApp, Wapix sends a signed POST request to your URL.
+        Verify the <Text code>x-gateway-signature</Text> header
+        (<Text code>sha256=HMAC_SHA256(secret, raw body)</Text>) on your server.
+      </Paragraph>
+      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
+      {savedSecret && (
+        <Alert type="success" showIcon style={{ marginBottom: 16 }}
+          message="Webhook saved. Save this secret now — it is shown only once:"
+          description={<Text code copyable>{savedSecret}</Text>} />
+      )}
+      <Card style={{ maxWidth: 640 }}>
+        <Paragraph>
+          Current webhook: {tenant?.webhook_url
+            ? <Text code>{tenant.webhook_url}</Text> : <Text type="secondary">not set</Text>}
+        </Paragraph>
+        <Form layout="vertical" onFinish={async (values) => {
+          setBusy(true); setError(null); setSavedSecret(null);
+          try {
+            const res = await api.saveWebhook(values.url, values.secret || undefined);
+            setSavedSecret(res.webhookSecret);
+            await refresh();
+          } catch (err: any) { setError(err.message); }
+          finally { setBusy(false); }
+        }}>
+          <Form.Item name="url" label="Webhook URL"
+            rules={[{ required: true, type: 'url', message: 'Enter a valid https URL' }]}>
+            <Input placeholder="https://your-app.example.com/webhook" />
+          </Form.Item>
+          <Form.Item name="secret" label="Secret (optional — leave empty to auto-generate)">
+            <Input.Password placeholder="Auto-generated if empty" />
+          </Form.Item>
+          <Space>
+            <Button type="primary" htmlType="submit" loading={busy}>Save webhook</Button>
+            {tenant?.webhook_url && (
+              <Popconfirm title="Delete webhook? Replies will stop reaching your server."
+                onConfirm={async () => {
+                  try {
+                    await api.deleteWebhook();
+                    message.success('Webhook deleted');
+                    setSavedSecret(null);
+                    await refresh();
+                  } catch (err: any) { message.error(err.message); }
+                }}>
+                <Button danger>Delete</Button>
+              </Popconfirm>
+            )}
+          </Space>
+        </Form>
+      </Card>
+    </>
+  );
+}
+
+export function PlansPage() {
+  const plans = useLoad<{ plans: Plan[] }>(() => api.plans());
+  const usage = useLoad<Usage>(() => api.usage());
+  return (
+    <>
+      <Title level={3}>Plans</Title>
+      {(plans.error || usage.error) && (
+        <Alert type="error" showIcon message={plans.error ?? usage.error} style={{ marginBottom: 16 }} />
+      )}
+      {usage.data && (
+        <Alert type="info" showIcon style={{ marginBottom: 16 }}
+          message={`You are on the ${usage.data.plan} plan: ${usage.data.usedThisMonth.toLocaleString('en-IN')} / ${usage.data.monthlyLimit.toLocaleString('en-IN')} messages used this month.`} />
+      )}
+      <Row gutter={[16, 16]}>
+        {(plans.data?.plans ?? []).map((plan) => {
+          const current = usage.data?.plan === plan.id;
+          return (
+            <Col key={plan.id} xs={24} sm={12} lg={8}>
+              <Card loading={plans.loading} style={{
+                height: '100%', borderColor: current ? '#5b00e6' : undefined,
+                borderWidth: current ? 2 : 1,
+              }}>
+                <Space>
+                  <Title level={4} style={{ margin: 0 }}>{plan.name}</Title>
+                  {current && <Tag color="purple">Current plan</Tag>}
+                </Space>
+                <Title level={2} style={{ margin: '12px 0' }}>
+                  {plan.price_inr === 0 ? '₹0' : `₹${plan.price_inr.toLocaleString('en-IN')}`}
+                  <Text type="secondary" style={{ fontSize: 14 }}> /month</Text>
+                </Title>
+                <Paragraph>
+                  {plan.monthly_message_limit.toLocaleString('en-IN')} messages/month
+                </Paragraph>
+                <Button block type={current ? 'default' : 'primary'} disabled>
+                  {current ? 'Current plan' : 'Upgrade — coming soon'}
+                </Button>
+              </Card>
+            </Col>
+          );
+        })}
+      </Row>
+      <Paragraph type="secondary" style={{ marginTop: 16 }}>
+        Online payments are not integrated yet, so upgrades cannot be bought here.
+        Contact the Wapix team to upgrade manually.
+      </Paragraph>
+    </>
+  );
+}

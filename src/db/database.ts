@@ -79,6 +79,9 @@ export class Database {
     // v0.3 additions (safe on existing DBs)
     this.addColumnIfMissing('messages', 'idempotency_key', 'idempotency_key TEXT');
     this.addColumnIfMissing('messages', 'request_hash', 'request_hash TEXT');
+    // v0.4: admin role + tenant disable flag (safe on existing DBs)
+    this.addColumnIfMissing('users', 'role', "role TEXT NOT NULL DEFAULT 'customer'");
+    this.addColumnIfMissing('tenants', 'disabled', 'disabled INTEGER NOT NULL DEFAULT 0');
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_messages_tenant_created ON messages(tenant_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_messages_tenant_status ON messages(tenant_id, status, created_at);

@@ -1,10 +1,11 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
+import type { Config } from '../../config/env.js';
 import type { Database } from '../../db/database.js';
 import { newId, nowIso } from '../../lib/crypto.js';
 import { HttpError } from '../../lib/errors.js';
-import { asyncRoute, requireApiKey } from '../../middleware/auth.js';
+import { asyncRoute, requireJwtOrApiKey } from '../../middleware/auth.js';
 import type { MessageQueue } from '../../queue/message-queue.js';
 import type { SessionManager } from '../sessions/session-manager.js';
 
@@ -34,18 +35,20 @@ export const sendMessageSchema = z.object({
 
 const MESSAGE_COLUMNS = 'id, recipient, text, status, provider_message_id, error, attempts, created_at, updated_at';
 
-export function messageRoutes(db: Database, sessions: SessionManager, queue: MessageQueue) {
+export function messageRoutes(config: Config, db: Database, sessions: SessionManager, queue: MessageQueue) {
   const router = Router();
   // Per-route auth (not router.use): this router is mounted at /api, so a
   // blanket middleware would block JWT-only tenant routes mounted after it.
 
-  router.post('/send-message', requireApiKey(db), asyncRoute(async (req, res) => {
+  router.post('/send-message', requireJwtOrApiKey(config, db), asyncRoute(async (req, res) => {
     const parsed = sendMessageSchema.safeParse(req.body);
     if (!parsed.success) {
       throw new HttpError(400, 'Invalid input. recipientOptIn=true is required (opt-in recipients only)', parsed.error.flatten());
     }
     const tenantId = req.tenantId!;
     const { to, text } = parsed.data;
+    const tenantRow = db.get('SELECT disabled FROM tenants WHERE id = ?', tenantId);
+    if (tenantRow?.disabled) throw new HttpError(403, 'This account is disabled. Contact support.');
 
     const idempotencyKey = req.header('idempotency-key') ?? null;
     if (idempotencyKey !== null && !/^[a-zA-Z0-9_-]{8,128}$/.test(idempotencyKey)) {
@@ -120,7 +123,7 @@ export function messageRoutes(db: Database, sessions: SessionManager, queue: Mes
     res.status(202).json({ ok: true, messageId: id, status: 'queued' });
   }));
 
-  router.get('/messages', requireApiKey(db), asyncRoute(async (req, res) => {
+  router.get('/messages', requireJwtOrApiKey(config, db), asyncRoute(async (req, res) => {
     const parsed = z.object({
       limit: z.coerce.number().int().min(1).max(200).default(50),
       offset: z.coerce.number().int().min(0).max(100_000).default(0),
@@ -138,7 +141,7 @@ export function messageRoutes(db: Database, sessions: SessionManager, queue: Mes
     res.json({ messages, pagination: { limit, offset, total } });
   }));
 
-  router.get('/messages/:id', requireApiKey(db), asyncRoute(async (req, res) => {
+  router.get('/messages/:id', requireJwtOrApiKey(config, db), asyncRoute(async (req, res) => {
     const message = db.get(
       `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE id = ? AND tenant_id = ?`,
       req.params.id, req.tenantId,

@@ -11,6 +11,7 @@ declare global {
       userId?: string;
       tenantId?: string;
       apiKeyId?: string;
+      userRole?: string;
       requestId?: string;
     }
   }
@@ -38,7 +39,7 @@ export function securityAndCors(config: Config) {
       res.setHeader('Access-Control-Allow-Origin', config.corsOrigins.includes('*') ? '*' : origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Headers', 'content-type, authorization, x-api-key, idempotency-key');
-      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
       res.setHeader('Access-Control-Max-Age', '600');
     }
     if (req.method === 'OPTIONS') return res.sendStatus(204);
@@ -53,8 +54,17 @@ function jwtTenant(config: Config, db: Database, req: Request): boolean {
   if (!payload?.sub) return false;
   const tenant = db.get('SELECT id FROM tenants WHERE user_id = ?', payload.sub);
   if (!tenant) return false;
+  const user = db.get('SELECT email, role FROM users WHERE id = ?', payload.sub);
+  if (!user) return false;
+  // ADMIN_EMAILS promotes existing accounts too (checked against DB email).
+  let role = user.role ?? 'customer';
+  if (role !== 'admin' && config.adminEmails.includes(String(user.email).toLowerCase())) {
+    db.run("UPDATE users SET role = 'admin' WHERE id = ?", payload.sub);
+    role = 'admin';
+  }
   req.userId = payload.sub;
   req.tenantId = tenant.id;
+  req.userRole = role;
   return true;
 }
 
@@ -79,6 +89,15 @@ function apiKeyTenant(db: Database, req: Request): boolean {
 export function requireJwt(config: Config, db: Database) {
   return (req: Request, _res: Response, next: NextFunction) => {
     if (!jwtTenant(config, db, req)) return next(new HttpError(401, 'Login required'));
+    next();
+  };
+}
+
+/** Admin panel auth: dashboard JWT + admin role in DB (never from claims alone). */
+export function requireAdmin(config: Config, db: Database) {
+  return (req: Request, _res: Response, next: NextFunction) => {
+    if (!jwtTenant(config, db, req)) return next(new HttpError(401, 'Login required'));
+    if (req.userRole !== 'admin') return next(new HttpError(403, 'Admin access required'));
     next();
   };
 }
