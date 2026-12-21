@@ -7,6 +7,7 @@ import { memo, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, type Plan } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import CodeWindow from '../components/CodeWindow';
 import { Logo } from '../components/common';
 import { LanguageSelector, useLang } from '../i18n';
 
@@ -185,19 +186,7 @@ export default function LandingPage() {
               </Col>
             ))}
           </Row>
-          <Card style={{ marginTop: 16, background: '#141414' }}>
-            <pre style={{
-              color: '#a6e3a1', margin: 0, lineHeight: 1.6,
-              fontSize: 'clamp(11.5px, 3.2vw, 13px)',
-              // Wrap instead of clipping/scrolling sideways on mobile.
-              whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
-            }}>
-{`curl -X POST https://api.wapix.example/api/send-message \\
-  -H "x-api-key: YOUR_API_KEY" \\
-  -H "content-type: application/json" \\
-  -d '{"to":"919999999999","text":"Your order is shipped!","recipientOptIn":true}'`}
-            </pre>
-          </Card>
+          <CodeWindow />
         </section>
 
         <section id="pricing" style={{

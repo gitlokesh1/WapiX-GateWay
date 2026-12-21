@@ -144,3 +144,257 @@ pre { overflow-x: auto; max-width: 100%; }
   .wapix-header .ant-btn { padding-inline: 8px; }
   .wapix-landing-actions { flex-shrink: 0; }
 }
+
+/* ---- Landing API code window (dark editor card) ---- */
+.wapix-code-window {
+  width: min(920px, 100%);
+  margin: 16px auto 0;
+  overflow: hidden;
+  color: #e6edf3;
+  background: #0a0f1c;
+  border: 1.5px solid #7a1ff2;
+  border-radius: 16px;
+  box-shadow: 0 18px 45px rgba(71, 0, 179, 0.18);
+  text-align: left;
+}
+.wapix-code-titlebar {
+  min-height: 52px;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #171f31;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.wapix-code-dots { display: inline-flex; gap: 8px; }
+.wapix-code-dot { width: 13px; height: 13px; border-radius: 50%; display: block; }
+.wapix-code-dot-red { background: #ff5f57; }
+.wapix-code-dot-yellow { background: #febc2e; }
+.wapix-code-dot-green { background: #28c840; }
+.wapix-code-post-badge {
+  padding: 5px 12px;
+  border-radius: 7px;
+  background: #7a1ff2;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1.25;
+}
+.wapix-code-toolbar {
+  padding: 10px 12px 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #111827;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+.wapix-code-tabs {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.wapix-code-tab,
+.wapix-code-copy,
+.wapix-code-response-toggle {
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: rgba(168, 112, 255, 0.28);
+}
+.wapix-code-tab {
+  min-height: 44px;
+  padding: 8px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 9px 9px 0 0;
+  background: transparent;
+  color: #aeb9c8;
+  font-size: 15px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.wapix-code-tab svg,
+.wapix-code-copy svg {
+  width: 19px;
+  height: 19px;
+  flex: 0 0 auto;
+}
+.wapix-code-tab:hover { color: #fff; background: rgba(122, 31, 242, 0.16); }
+.wapix-code-tab.is-active {
+  color: #fff;
+  background: #7a1ff2;
+  border-bottom-color: #c9a8ff;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.wapix-code-copy {
+  min-height: 44px;
+  margin-left: auto;
+  margin-bottom: 8px;
+  padding: 8px 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #e6edf3;
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.wapix-code-copy:hover { border-color: #a870ff; background: rgba(122, 31, 242, 0.22); }
+.wapix-code-tab:focus-visible,
+.wapix-code-copy:focus-visible,
+.wapix-code-response-toggle:focus-visible {
+  outline: 2px solid #f5a800;
+  outline-offset: 2px;
+}
+.wapix-code-endpoint {
+  margin: 12px;
+  padding: 10px 13px;
+  overflow-x: auto;
+  border-radius: 9px;
+  background: #232c3f;
+  color: #dbe4f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: nowrap;
+  scrollbar-width: thin;
+}
+.wapix-code-endpoint-method { color: #c9a8ff; font-weight: 700; margin-right: 8px; }
+.wapix-code-scroll,
+.wapix-code-response {
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: #0a0f1c;
+  scrollbar-width: thin;
+}
+.wapix-code-pre {
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
+  overflow: visible;
+  margin: 0;
+  padding: 14px 0 16px;
+  color: #e6edf3;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+.wapix-code-line {
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+}
+.wapix-code-line-number {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex: 0 0 44px;
+  padding-right: 14px;
+  background: #0a0f1c;
+  color: #7d8aa0;
+  text-align: right;
+  user-select: none;
+}
+.wapix-code-line-text {
+  padding-right: 22px;
+  white-space: pre;
+}
+.wapix-code-keyword { color: #ff8fab; font-weight: 650; }
+.wapix-code-flag { color: #ff8a80; }
+.wapix-code-string { color: #4ade80; }
+.wapix-code-key { color: #7dd3fc; }
+.wapix-code-boolean,
+.wapix-code-number { color: #fbbf24; }
+.wapix-code-function { color: #d8b4fe; }
+.wapix-code-name { color: #e6edf3; }
+.wapix-code-url { color: #f3f4f6; }
+.wapix-code-punct { color: #b6c2d2; }
+.wapix-code-footer {
+  min-height: 52px;
+  padding: 6px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #171f31;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  color: #cbd5e1;
+  font-size: 14px;
+}
+.wapix-code-response-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  white-space: nowrap;
+}
+.wapix-code-status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.16);
+}
+.wapix-code-response-toggle {
+  min-height: 44px;
+  padding: 8px 4px 8px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: #e6edf3;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.wapix-code-response-toggle:hover { color: #c9a8ff; }
+.wapix-code-chevron {
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 160ms ease;
+}
+.wapix-code-chevron.is-open { transform: rotate(45deg); }
+.wapix-code-response {
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  background: #0d1424;
+}
+.wapix-code-response .wapix-code-line-number { background: #0d1424; }
+
+@media (max-width: 575.98px) {
+  .wapix-code-window { border-radius: 14px; }
+  .wapix-code-titlebar { min-height: 48px; padding: 8px 12px; }
+  .wapix-code-toolbar { padding: 8px 7px 0; gap: 3px; }
+  .wapix-code-tabs { gap: 2px; }
+  .wapix-code-tab {
+    padding-inline: 8px;
+    gap: 5px;
+    font-size: 13.5px;
+  }
+  .wapix-code-tab svg, .wapix-code-copy svg { width: 17px; height: 17px; }
+  .wapix-code-copy {
+    padding-inline: 9px;
+    gap: 5px;
+    font-size: 13.5px;
+  }
+  .wapix-code-endpoint {
+    margin: 10px;
+    padding: 9px 11px;
+    font-size: 12px;
+  }
+  .wapix-code-pre { font-size: 13px; line-height: 1.62; }
+  .wapix-code-line-number { flex-basis: 38px; padding-right: 11px; }
+  .wapix-code-footer { padding-inline: 11px; font-size: 13.5px; }
+  .wapix-code-response-toggle { font-size: 13.5px; }
+}
