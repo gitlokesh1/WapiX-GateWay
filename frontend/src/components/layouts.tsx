@@ -1,5 +1,5 @@
 import {
-  ApiOutlined, DashboardOutlined, KeyOutlined, LogoutOutlined, MenuOutlined,
+  ApiOutlined, ControlOutlined, DashboardOutlined, KeyOutlined, LogoutOutlined, MenuOutlined,
   MessageOutlined, QrcodeOutlined, SendOutlined, SettingOutlined, ShopOutlined,
   TeamOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -48,6 +48,7 @@ function Shell({ admin, children }: { admin?: boolean; children: React.ReactNode
   const adminItems = [
     { key: '/admin', icon: <DashboardOutlined />, label: <Link to="/admin">Overview</Link> },
     { key: '/admin/customers', icon: <TeamOutlined />, label: <Link to="/admin/customers">Customers</Link> },
+    { key: '/admin/middleware', icon: <ControlOutlined />, label: <Link to="/admin/middleware">Middleware Control</Link> },
     { key: '/app', icon: <ThunderboltOutlined />, label: <Link to="/app">Customer Dashboard</Link> },
   ];
   const items = admin ? adminItems : customerItems;

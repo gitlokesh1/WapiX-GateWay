@@ -34,6 +34,37 @@ export interface AdminTenant {
   id: string; name: string; plan: string; disabled: boolean; created_at: string;
   owner_email: string; owner_role: string; monthly_limit: number;
   session_status: string; session_phone: string | null; used_this_month: number;
+  middleware_preset?: string | null;
+}
+export type MiddlewarePreset = 'conservative' | 'moderate' | 'aggressive' | 'high-volume';
+export interface MiddlewareSettings {
+  preset: MiddlewarePreset;
+  maxPerMinute: number; maxPerHour: number; maxPerDay: number;
+  autoPauseAt: 'low' | 'medium' | 'high' | 'critical';
+  minDelayMs: number | null; maxDelayMs: number | null; newChatDelayMs: number | null;
+  maxIdenticalMessages: number | null; burstAllowance: number | null;
+  warmupDays: number | null; day1Limit: number | null;
+  growthFactor: number | null; groupMultiplier: number | null;
+  legitimacySignals: boolean; groupOpGuard: boolean; autoRespond: boolean;
+}
+export interface MiddlewarePresetSummary {
+  name: MiddlewarePreset; maxPerMinute: number; maxPerHour: number; maxPerDay: number;
+  minDelayMs: number; maxDelayMs: number; warmupDays: number; day1Limit: number;
+  autoPauseAt: string;
+}
+export interface MiddlewareHealthRow {
+  tenantId: string; name: string; ownerEmail: string; plan: string;
+  middlewarePreset: string | null; storedStatus: string; phone: string | null;
+  live: boolean; status: string; paused: boolean;
+  risk: string | null; riskScore: number | null; riskReasons: string[];
+  recommendation: string | null;
+  warmUp: { phase: string; day: number; totalDays: number; todayLimit: number; todaySent: number } | null;
+  rateLimiter: {
+    lastMinute: number; lastHour: number; lastDay: number;
+    limits: { perMinute: number; perHour: number; perDay: number };
+  } | null;
+  messagesAllowed: number | null; messagesBlocked: number | null;
+  appliedConfig: { maxPerMinute: number; maxPerHour: number; maxPerDay: number; autoPauseAt: string } | null;
 }
 
 export class ApiError extends Error {
@@ -128,4 +159,25 @@ export const api = {
     request<{ ok: boolean }>(`/api/admin/tenants/${tenantId}/disabled`, {
       method: 'PATCH', body: JSON.stringify({ disabled }),
     }),
+
+  adminMiddleware: () => request<{
+    settings: MiddlewareSettings; defaults: MiddlewareSettings;
+    presets: MiddlewarePresetSummary[]; appliesOn: string;
+  }>('/api/admin/middleware'),
+  adminSaveMiddleware: (settings: MiddlewareSettings) =>
+    request<{ ok: boolean; settings: MiddlewareSettings }>('/api/admin/middleware', {
+      method: 'PUT', body: JSON.stringify(settings),
+    }),
+  adminResetMiddleware: () =>
+    post<{ ok: boolean; settings: MiddlewareSettings }>('/api/admin/middleware/reset'),
+  adminMiddlewareHealth: () =>
+    request<{ customers: MiddlewareHealthRow[] }>('/api/admin/middleware/health'),
+  adminMiddlewarePause: (tenantId: string, paused: boolean) =>
+    post<{ ok: boolean; paused: boolean }>(
+      `/api/admin/middleware/tenants/${tenantId}/${paused ? 'pause' : 'resume'}`),
+  adminMiddlewareTenantPreset: (tenantId: string, preset: MiddlewarePreset | null) =>
+    request<{ ok: boolean; middlewarePreset: string | null }>(
+      `/api/admin/middleware/tenants/${tenantId}/preset`, {
+        method: 'PATCH', body: JSON.stringify({ preset }),
+      }),
 };

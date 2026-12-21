@@ -85,6 +85,9 @@ const SCHEMA = `
     provider_message_id TEXT, error TEXT, attempts INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS webhook_deliveries (
     id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, url TEXT NOT NULL,
     event TEXT NOT NULL, status TEXT NOT NULL, http_status INTEGER,
@@ -107,6 +110,8 @@ const ADDED_COLUMNS: Array<[string, string, string]> = [
   ['messages', 'request_hash', 'request_hash TEXT'],
   ['users', 'role', "role TEXT NOT NULL DEFAULT 'customer'"],
   ['tenants', 'disabled', 'disabled INTEGER NOT NULL DEFAULT 0'],
+  // Per-tenant middleware preset override (NULL = global settings).
+  ['tenants', 'middleware_preset', 'middleware_preset TEXT'],
 ];
 
 const PLAN_SEED: Array<[string, string, number, number]> = [

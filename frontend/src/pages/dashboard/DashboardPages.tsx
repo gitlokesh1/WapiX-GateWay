@@ -328,7 +328,7 @@ export function ApiKeysPage() {
           { title: 'Name', dataIndex: 'name', width: 220, ellipsis: true },
           { title: 'Prefix', dataIndex: 'prefix', width: 120,
             render: (v: string) => <Text code style={{ whiteSpace: 'nowrap' }}>{v}…</Text> },
-          { title: 'Created', dataIndex: 'created_at', width: 180, render: formatDate },
+          { title: 'Created', dataIndex: 'created_at', width: 180, responsive: ['md'], render: formatDate },
           { title: 'Last used', dataIndex: 'last_used_at', width: 180, render: formatDate },
           { title: 'Status', dataIndex: 'revoked_at', width: 100,
             render: (v: string | null) => v ? <Tag color="red">revoked</Tag> : <Tag color="green">active</Tag> },
@@ -456,7 +456,7 @@ export function MessagesPage() {
             .map((s) => ({ value: s, label: s }))} />
         <Button icon={<ReloadOutlined />} onClick={reload}>Refresh</Button>
       </Space>
-      <Table rowKey="id" loading={loading} dataSource={data?.messages ?? []} scroll={{ x: 920 }}
+      <Table rowKey="id" loading={loading} dataSource={data?.messages ?? []} scroll={{ x: 820 }}
         locale={{ emptyText: (
           <Empty description={status
             ? `No ${status} messages.`
@@ -474,10 +474,35 @@ export function MessagesPage() {
           { title: 'Message', dataIndex: 'text', width: 320, ellipsis: true },
           { title: 'Status', dataIndex: 'status', width: 110,
             render: (v: string) => <StatusTag status={v} /> },
-          { title: 'Attempts', dataIndex: 'attempts', width: 90 },
-          { title: 'Error', dataIndex: 'error', width: 200, ellipsis: true,
-            render: (v: string | null) => v ?? '—' },
-          { title: 'Created', dataIndex: 'created_at', width: 180, render: formatDate },
+          { title: 'Attempts', dataIndex: 'attempts', width: 90, responsive: ['md'] },
+          { title: 'Error', dataIndex: 'error', width: 300,
+            render: (v: string | null) => v ? (
+              <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                <span style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>{v}</span>
+                <Button size="small" icon={<CopyOutlined />}
+                  style={{ minHeight: 44, minWidth: 44 }}
+                  aria-label="Copy full error"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(v);
+                      message.success('Error copy ho gaya');
+                    } catch {
+                      // Clipboard blocked (insecure context/permission): select
+                      // the text in a prompt-free way via a temporary textarea.
+                      const ta = document.createElement('textarea');
+                      ta.value = v; ta.style.position = 'fixed'; ta.style.opacity = '0';
+                      document.body.appendChild(ta); ta.select();
+                      const ok = document.execCommand?.('copy');
+                      ta.remove();
+                      if (ok) message.success('Error copy ho gaya');
+                      else message.error('Copy nahi hua — error text ko long-press karke copy karo.');
+                    }
+                  }}>
+                  Copy error
+                </Button>
+              </Space>
+            ) : '—' },
+          { title: 'Created', dataIndex: 'created_at', width: 180, responsive: ['md'], render: formatDate },
         ]} />
     </>
   );

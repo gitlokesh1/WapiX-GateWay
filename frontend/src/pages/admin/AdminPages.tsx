@@ -1,10 +1,13 @@
-import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import { PauseCircleOutlined, PlayCircleOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import {
-  Alert, Button, Card, Col, Empty, Input, Progress, Row, Select, Space, Statistic,
-  Switch, Table, Tag, Typography, message,
+  Alert, Button, Card, Col, Empty, Input, InputNumber, Progress, Radio, Row, Select,
+  Space, Statistic, Switch, Table, Tag, Typography, message,
 } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
-import { api, type AdminStats, type AdminTenant } from '../../api/client';
+import {
+  api, type AdminStats, type AdminTenant, type MiddlewareHealthRow,
+  type MiddlewarePreset, type MiddlewareSettings,
+} from '../../api/client';
 import { StatusTag, formatDate } from '../../components/common';
 
 const { Title, Paragraph, Text } = Typography;
@@ -182,6 +185,304 @@ export function AdminCustomersPage() {
               onChange={(checked) => changeDisabled(row, checked)} />
           ) },
         ]} />
+    </>
+  );
+}
+
+const PRESET_INFO: Record<MiddlewarePreset, { title: string; text: string }> = {
+  conservative: {
+    title: 'Conservative — sabse safe',
+    text: 'Slow speed, lamba delay, 10 din warm-up. Naye number ke liye best, ban risk sabse kam.',
+  },
+  moderate: {
+    title: 'Moderate — balanced (default)',
+    text: 'Na zyada slow, na zyada tez. Zyadaatar customers ke liye sahi hai.',
+  },
+  aggressive: {
+    title: 'Aggressive — tez',
+    text: 'Zyada message, kam delay. Purane, garam number par hi use karo, risk badhta hai.',
+  },
+  'high-volume': {
+    title: 'High-volume — sabse tez',
+    text: 'Bahut zyada message ke liye. Ban risk sabse zyada, sirf bharosemand number par.',
+  },
+};
+
+const RISK_COLORS: Record<string, string> = {
+  low: 'green', medium: 'gold', high: 'orange', critical: 'red',
+};
+
+export function AdminMiddlewarePage() {
+  const [settings, setSettings] = useState<MiddlewareSettings | null>(null);
+  const [health, setHealth] = useState<MiddlewareHealthRow[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [mw, h] = await Promise.all([api.adminMiddleware(), api.adminMiddlewareHealth()]);
+      setSettings(mw.settings);
+      setHealth(h.customers);
+      setError(null);
+    } catch (err: any) { setError(err.message); }
+    finally { setLoading(false); }
+  }, []);
+  useEffect(() => { reload(); }, [reload]);
+
+  const set = <K extends keyof MiddlewareSettings>(key: K, value: MiddlewareSettings[K]) =>
+    setSettings((s) => (s ? { ...s, [key]: value } : s));
+
+  const save = async () => {
+    if (!settings) return;
+    setSaving(true);
+    try {
+      const res = await api.adminSaveMiddleware(settings);
+      setSettings(res.settings);
+      message.success('Middleware settings save ho gayi. Naye reconnect par lagegi.');
+    } catch (err: any) { message.error(err.message); }
+    finally { setSaving(false); }
+  };
+
+  const reset = async () => {
+    setSaving(true);
+    try {
+      const res = await api.adminResetMiddleware();
+      setSettings(res.settings);
+      message.success('Default settings wapas aa gayi. Naye reconnect par lagegi.');
+    } catch (err: any) { message.error(err.message); }
+    finally { setSaving(false); }
+  };
+
+  const togglePause = async (row: MiddlewareHealthRow) => {
+    setBusyId(row.tenantId);
+    try {
+      await api.adminMiddlewarePause(row.tenantId, !row.paused);
+      message.success(row.paused ? `${row.name} resume ho gaya` : `${row.name} pause ho gaya`);
+      await reload();
+    } catch (err: any) { message.error(err.message); }
+    finally { setBusyId(null); }
+  };
+
+  const setTenantPreset = async (row: MiddlewareHealthRow, preset: MiddlewarePreset | null) => {
+    setBusyId(row.tenantId);
+    try {
+      await api.adminMiddlewareTenantPreset(row.tenantId, preset);
+      message.success(preset
+        ? `${row.name} ab ${preset} preset par chalega (naye reconnect par)`
+        : `${row.name} ab global settings par chalega (naye reconnect par)`);
+      await reload();
+    } catch (err: any) { message.error(err.message); }
+    finally { setBusyId(null); }
+  };
+
+  const numField = (
+    label: string, key: keyof MiddlewareSettings,
+    opts: { min: number; max: number; step?: number; nullable?: boolean; hint?: string },
+  ) => (
+    <Col xs={24} sm={12} lg={8} key={key}>
+      <Text strong style={{ display: 'block', marginBottom: 4 }}>{label}</Text>
+      <InputNumber
+        style={{ width: '100%', minHeight: 44 }}
+        min={opts.min} max={opts.max} step={opts.step ?? 1}
+        value={(settings?.[key] as number | null) ?? undefined}
+        placeholder={opts.nullable ? 'Preset ka value' : undefined}
+        onChange={(v) => set(key, (v ?? (opts.nullable ? null : opts.min)) as never)}
+      />
+      {opts.hint && <Text type="secondary" style={{ fontSize: 12 }}>{opts.hint}</Text>}
+    </Col>
+  );
+
+  const toggleField = (
+    label: string, key: 'legitimacySignals' | 'groupOpGuard' | 'autoRespond', hint: string,
+  ) => (
+    <Col xs={24} lg={8} key={key}>
+      <div style={{
+        display: 'flex', gap: 12, alignItems: 'flex-start',
+        border: '1px solid #f0f0f0', borderRadius: 8, padding: 12, height: '100%',
+      }}>
+        <Switch checked={Boolean(settings?.[key])} style={{ minWidth: 44, marginTop: 2 }}
+          onChange={(checked) => set(key, checked)} />
+        <div style={{ minWidth: 0 }}>
+          <Text strong>{label}</Text>
+          <Paragraph type="secondary" style={{ margin: 0, fontSize: 13 }}>{hint}</Paragraph>
+        </div>
+      </div>
+    </Col>
+  );
+
+  return (
+    <>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, marginBottom: 8 }}>
+        <Title level={3} style={{ margin: 0, flex: '1 1 220px', minWidth: 0 }}>
+          Middleware Control
+        </Title>
+        <Button icon={<ReloadOutlined />} onClick={reload} style={{ minHeight: 44 }}>Refresh</Button>
+      </div>
+      <Paragraph type="secondary">
+        Anti-ban middleware ki setting yahan se badlo. Middleware ka code nahi badalta,
+        sirf uski supported setting lagti hai.
+      </Paragraph>
+      <Alert type="info" showIcon style={{ marginBottom: 16 }}
+        message="Setting naye reconnect par lagegi"
+        description="Jo customer abhi connected hai, uski setting tab badlegi jab woh dobara connect karega. Pause/Resume turant lagta hai." />
+      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
+        action={<Button size="small" onClick={reload}>Retry</Button>} />}
+
+      <Card title="Preset chuno" loading={loading} style={{ marginBottom: 16 }}>
+        <Radio.Group value={settings?.preset} style={{ width: '100%' }}
+          onChange={(e) => set('preset', e.target.value)}>
+          <Row gutter={[12, 12]}>
+            {(Object.keys(PRESET_INFO) as MiddlewarePreset[]).map((name) => (
+              <Col xs={24} sm={12} key={name}>
+                <Radio value={name} style={{
+                  display: 'flex', alignItems: 'flex-start', width: '100%',
+                  border: settings?.preset === name ? '2px solid #5b00e6' : '1px solid #d9d9d9',
+                  borderRadius: 8, padding: 12, margin: 0, minHeight: 44,
+                }}>
+                  <span style={{ minWidth: 0 }}>
+                    <Text strong>{PRESET_INFO[name].title}</Text>
+                    <Paragraph type="secondary" style={{ margin: 0, fontSize: 13 }}>
+                      {PRESET_INFO[name].text}
+                    </Paragraph>
+                  </span>
+                </Radio>
+              </Col>
+            ))}
+          </Row>
+        </Radio.Group>
+        <Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
+          Preset delay aur warm-up tay karta hai. Neeche wali limit alag se set hoti hai,
+          woh preset se upar rehti hai.
+        </Paragraph>
+      </Card>
+
+      <Card title="Message limit aur delay" loading={loading} style={{ marginBottom: 16 }}>
+        <Row gutter={[16, 16]}>
+          {numField('Max message / minute', 'maxPerMinute', { min: 1, max: 60 })}
+          {numField('Max message / hour', 'maxPerHour', { min: 1, max: 5000 })}
+          {numField('Max message / day', 'maxPerDay', { min: 1, max: 20000 })}
+          {numField('Min delay (ms)', 'minDelayMs', { min: 0, max: 60000, step: 100, nullable: true, hint: 'Khali = preset ka value' })}
+          {numField('Max delay (ms)', 'maxDelayMs', { min: 0, max: 120000, step: 100, nullable: true, hint: 'Khali = preset ka value' })}
+          {numField('Naye chat par extra delay (ms)', 'newChatDelayMs', { min: 0, max: 120000, step: 100, nullable: true, hint: 'Khali = preset ka value' })}
+          {numField('Ek jaise message ki limit', 'maxIdenticalMessages', { min: 1, max: 100, nullable: true, hint: 'Khali = preset ka value' })}
+          {numField('Burst allowance', 'burstAllowance', { min: 0, max: 100, nullable: true, hint: 'Khali = preset ka value' })}
+          <Col xs={24} sm={12} lg={8}>
+            <Text strong style={{ display: 'block', marginBottom: 4 }}>Risk par auto-pause</Text>
+            <Select value={settings?.autoPauseAt} style={{ width: '100%', minHeight: 44 }}
+              onChange={(v) => set('autoPauseAt', v)}
+              options={[
+                { value: 'low', label: 'Low risk par hi rok do (sabse safe)' },
+                { value: 'medium', label: 'Medium risk par rok do' },
+                { value: 'high', label: 'High risk par rok do (default)' },
+                { value: 'critical', label: 'Sirf critical risk par rok do' },
+              ]} />
+          </Col>
+        </Row>
+      </Card>
+
+      <Card title="Warm-up setting" loading={loading} style={{ marginBottom: 16 }}>
+        <Row gutter={[16, 16]}>
+          {numField('Warm-up din', 'warmupDays', { min: 0, max: 30, nullable: true, hint: 'Khali = preset ka value' })}
+          {numField('Pehle din ki limit', 'day1Limit', { min: 1, max: 1000, nullable: true, hint: 'Khali = preset ka value' })}
+          {numField('Roz badhne ka factor', 'growthFactor', { min: 1, max: 5, step: 0.1, nullable: true, hint: 'Khali = preset ka value' })}
+          {numField('Group message multiplier', 'groupMultiplier', { min: 0.1, max: 2, step: 0.1, nullable: true, hint: 'Khali = preset ka value' })}
+        </Row>
+      </Card>
+
+      <Card title="Feature on/off" loading={loading} style={{ marginBottom: 16 }}>
+        <Row gutter={[12, 12]}>
+          {toggleField('Typing-galti wala feature', 'legitimacySignals',
+            'ON rehne par middleware kabhi-kabhi message mein jaan-bujh kar typing galti karke phir correction bhejta hai, taaki message insaan jaisa lage. Customer ka text badal sakta hai.')}
+          {toggleField('Group guard', 'groupOpGuard',
+            'Group mein member jodna/nikalna aur group banana rate-limit karta hai, taaki number flag na ho.')}
+          {toggleField('Auto-respond', 'autoRespond',
+            'Jawab ka ratio dekh kar khud reply bhejne ki koshish karta hai. Default band hai.')}
+        </Row>
+      </Card>
+
+      <Space wrap style={{ marginBottom: 24 }}>
+        <Button type="primary" size="large" loading={saving} onClick={save}
+          style={{ minHeight: 48, minWidth: 160 }}>
+          Settings save karo
+        </Button>
+        <Button size="large" loading={saving} onClick={reset} style={{ minHeight: 48 }}>
+          Default par wapas
+        </Button>
+      </Space>
+
+      <Card title="Customer health">
+        <Table rowKey="tenantId" loading={loading} dataSource={health} scroll={{ x: 980 }}
+          pagination={{ pageSize: 20, responsive: true }}
+          locale={{ emptyText: <Empty description="Abhi koi customer nahi hai." /> }}
+          columns={[
+            { title: 'Customer', width: 230, render: (_: unknown, row: MiddlewareHealthRow) => (
+              <Space direction="vertical" size={0}>
+                <Text strong style={{ overflowWrap: 'anywhere' }}>{row.name}</Text>
+                <Text type="secondary" style={{ overflowWrap: 'anywhere' }}>{row.ownerEmail}</Text>
+              </Space>
+            ) },
+            { title: 'WhatsApp', width: 150, render: (_: unknown, row: MiddlewareHealthRow) => (
+              <Space direction="vertical" size={4}>
+                <StatusTag status={row.live ? row.status : row.storedStatus} />
+                {row.paused && <Tag color="red">Paused by admin</Tag>}
+                {!row.live && <Text type="secondary" style={{ fontSize: 12 }}>Live session nahi hai</Text>}
+              </Space>
+            ) },
+            { title: 'Ban risk', width: 170, render: (_: unknown, row: MiddlewareHealthRow) => (
+              row.risk ? (
+                <Space direction="vertical" size={0}>
+                  <Tag color={RISK_COLORS[row.risk] ?? 'default'}>
+                    {row.risk}{row.riskScore !== null ? ` · score ${row.riskScore}` : ''}
+                  </Tag>
+                  {row.riskReasons.slice(0, 2).map((r) => (
+                    <Text key={r} type="secondary" style={{ fontSize: 12 }}>{r}</Text>
+                  ))}
+                </Space>
+              ) : <Text type="secondary">—</Text>
+            ) },
+            { title: 'Warm-up', width: 150, render: (_: unknown, row: MiddlewareHealthRow) => (
+              row.warmUp ? (
+                <Text>
+                  {row.warmUp.phase === 'graduated'
+                    ? 'Poora ho gaya'
+                    : `Din ${row.warmUp.day}/${row.warmUp.totalDays} · aaj ${row.warmUp.todaySent}/${row.warmUp.todayLimit}`}
+                </Text>
+              ) : <Text type="secondary">—</Text>
+            ) },
+            { title: 'Rate usage', width: 190, render: (_: unknown, row: MiddlewareHealthRow) => (
+              row.rateLimiter ? (
+                <Text>
+                  {row.rateLimiter.lastMinute}/{row.rateLimiter.limits.perMinute} min ·{' '}
+                  {row.rateLimiter.lastHour}/{row.rateLimiter.limits.perHour} hr ·{' '}
+                  {row.rateLimiter.lastDay}/{row.rateLimiter.limits.perDay} din
+                </Text>
+              ) : <Text type="secondary">—</Text>
+            ) },
+            { title: 'Customer preset', width: 190, render: (_: unknown, row: MiddlewareHealthRow) => (
+              <Select value={row.middlewarePreset ?? 'global'} style={{ width: 170, minHeight: 44 }}
+                loading={busyId === row.tenantId}
+                onChange={(v) => setTenantPreset(row, v === 'global' ? null : v as MiddlewarePreset)}
+                options={[
+                  { value: 'global', label: 'Global settings' },
+                  { value: 'conservative', label: 'Conservative' },
+                  { value: 'moderate', label: 'Moderate' },
+                  { value: 'aggressive', label: 'Aggressive' },
+                  { value: 'high-volume', label: 'High-volume' },
+                ]} />
+            ) },
+            { title: 'Pause / Resume', width: 150, render: (_: unknown, row: MiddlewareHealthRow) => (
+              <Button danger={!row.paused} disabled={!row.live} loading={busyId === row.tenantId}
+                icon={row.paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />}
+                style={{ minHeight: 44, minWidth: 118 }}
+                onClick={() => togglePause(row)}>
+                {row.paused ? 'Resume' : 'Pause'}
+              </Button>
+            ) },
+          ]} />
+      </Card>
     </>
   );
 }

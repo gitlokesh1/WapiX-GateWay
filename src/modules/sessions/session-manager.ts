@@ -9,6 +9,10 @@ import type { Config } from '../../config/env.js';
 import type { Database } from '../../db/database.js';
 import { nowIso } from '../../lib/crypto.js';
 import type { WebhookService } from '../webhooks/webhook-service.js';
+import {
+  buildWrapArgs, effectiveSettings, loadMiddlewareSettings,
+  type MiddlewareSettings,
+} from '../middleware/settings.js';
 
 export type SessionStatus = 'connecting' | 'qr' | 'open' | 'closed';
 type Session = {
@@ -33,9 +37,24 @@ export class PairingCodeError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
+export class MiddlewareControlError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+type WrapSocketFn = (sock: any, config: any, warmUpState: any, wrapOptions: any) => any;
+
 export function formatPairingCode(code: string): string {
   const clean = code.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
   return clean.length === 8 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
+}
+
+/** Turn cryptic library errors into a clear stored message for the dashboard. */
+export function describeSendError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err ?? 'send failed');
+  if (/cannot read properties of (undefined|null)/i.test(message)) {
+    return `WhatsApp send failed due to an internal error (${message}). Please try again; if it keeps happening, disconnect and reconnect WhatsApp.`;
+  }
+  return message;
 }
 
 export class SessionManager {
@@ -43,13 +62,76 @@ export class SessionManager {
   private starting = new Map<string, Promise<Session>>();
   private shuttingDown = false;
   private pairingAttempts = new Map<string, number[]>();
+  private settingsCache: { value: MiddlewareSettings; at: number } | null = null;
+  private adminPaused = new Set<string>();
+  private wrapSocketFn: WrapSocketFn;
+  private makeSocketFn: (opts: any) => any;
 
   constructor(
     private config: Config,
     private db: Database,
     private webhooks: WebhookService,
     private pairingWaitMs = PAIRING_WAIT_MS,
-  ) {}
+    deps: { wrapSocketFn?: WrapSocketFn; makeSocketFn?: (opts: any) => any } = {},
+  ) {
+    this.wrapSocketFn = deps.wrapSocketFn ?? (wrapSocket as unknown as WrapSocketFn);
+    this.makeSocketFn = deps.makeSocketFn ?? ((opts: any) => makeWASocket(opts));
+  }
+
+  /** Admin saved new settings: next session start must re-read them. */
+  invalidateMiddlewareSettings() { this.settingsCache = null; }
+
+  private async middlewareSettings(tenantId: string): Promise<MiddlewareSettings> {
+    const TTL_MS = 30_000;
+    if (!this.settingsCache || Date.now() - this.settingsCache.at > TTL_MS) {
+      this.settingsCache = { value: await loadMiddlewareSettings(this.db), at: Date.now() };
+    }
+    const tenant = await this.db
+      .get('SELECT middleware_preset FROM tenants WHERE id = ?', tenantId)
+      .catch(() => null);
+    return effectiveSettings(this.settingsCache.value, tenant?.middleware_preset ?? null);
+  }
+
+  /** Live antiban health for the admin panel (null stats when not live). */
+  antibanHealth(tenantId: string) {
+    const live = this.sessions.get(tenantId);
+    let stats: any = null;
+    try { stats = live?.sock?.antiban?.getStats?.() ?? null; } catch { /* ignore */ }
+    let appliedConfig: any = null;
+    try { appliedConfig = live?.sock?.antiban?.getConfig?.() ?? null; } catch { /* ignore */ }
+    return {
+      live: Boolean(live && live.status !== 'closed'),
+      status: live?.status ?? 'closed',
+      paused: this.adminPaused.has(tenantId),
+      risk: stats?.health?.risk ?? null,
+      riskScore: stats?.health?.score ?? null,
+      riskReasons: stats?.health?.reasons ?? [],
+      recommendation: stats?.health?.recommendation ?? null,
+      warmUp: stats?.warmUp ?? null,
+      rateLimiter: stats?.rateLimiter ?? null,
+      messagesAllowed: stats?.messagesAllowed ?? null,
+      messagesBlocked: stats?.messagesBlocked ?? null,
+      appliedConfig: appliedConfig ? {
+        maxPerMinute: appliedConfig.maxPerMinute,
+        maxPerHour: appliedConfig.maxPerHour,
+        maxPerDay: appliedConfig.maxPerDay,
+        autoPauseAt: appliedConfig.autoPauseAt,
+      } : null,
+    };
+  }
+
+  /** Runtime pause/resume via the middleware's own API (live sessions only). */
+  setAntibanPaused(tenantId: string, paused: boolean) {
+    const live = this.sessions.get(tenantId);
+    if (!live || live.status === 'closed' || typeof live.sock?.antiban?.pause !== 'function') {
+      throw new MiddlewareControlError(
+        409, 'Customer ka WhatsApp session abhi live nahi hai, isliye pause/resume nahi ho sakta.',
+      );
+    }
+    if (paused) { live.sock.antiban.pause(); this.adminPaused.add(tenantId); }
+    else { live.sock.antiban.resume(); this.adminPaused.delete(tenantId); }
+    return { tenantId, paused };
+  }
 
   private authDir(tenantId: string) {
     // tenantId is a server-generated UUID; still, never trust it as a raw path.
@@ -106,23 +188,22 @@ export class SessionManager {
     try { await fs.chmod(authDir, 0o700); } catch { /* best effort */ }
     const { state, saveCreds } = await useMultiFileAuthState(authDir);
 
-    const rawSock = makeWASocket({
+    const rawSock = this.makeSocketFn({
       auth: state,
       logger: pino({ level: 'silent' }) as any,
       printQRInTerminal: false,
     });
 
     // All anti-ban behaviour (rate limit, warm-up, health, timelock)
-    // is inside this ready-made middleware.
-    const sock: any = wrapSocket(rawSock as any, {
-      preset: 'moderate',
-      maxPerMinute: 8,
-      maxPerHour: 200,
-      maxPerDay: 1000,
-      autoPauseAt: 'high',
-      persist: path.join(authDir, 'antiban-state.json'),
-      logging: this.config.NODE_ENV !== 'test',
-    } as any);
+    // is inside this ready-made middleware. Middleware code/defaults are
+    // untouched; the admin panel only supplies supported config here.
+    // Settings are read at session start, so admin changes apply on the
+    // customer's next reconnect.
+    const settings = await this.middlewareSettings(tenantId);
+    const { config: wrapConfig, wrapOptions } = buildWrapArgs(
+      settings, path.join(authDir, 'antiban-state.json'), this.config.NODE_ENV !== 'test',
+    );
+    const sock: any = this.wrapSocketFn(rawSock as any, wrapConfig, undefined, wrapOptions);
 
     const previous = this.sessions.get(tenantId);
     const session: Session = {
@@ -258,8 +339,18 @@ export class SessionManager {
     const session = this.sessions.get(tenantId);
     if (!session || session.status !== 'open') throw new Error('WhatsApp session is not connected');
     const jid = `${to.replace(/\D/g, '')}@s.whatsapp.net`;
-    const result = await session.sock.sendMessage(jid, { text });
-    return result?.key?.id ?? null;
+    try {
+      // NOTE: the empty options object is required. baileys-antiban 4.10.0's
+      // wrapped sendMessage shadows its wrapOptions with the per-call
+      // `options` parameter and reads options.circuitBreaker unguarded, so
+      // omitting it throws "Cannot read properties of undefined (reading
+      // 'circuitBreaker')" on every send.
+      const result = await session.sock.sendMessage(jid, { text }, {});
+      return result?.key?.id ?? null;
+    } catch (err: any) {
+      console.error('sendText failed', tenantId, err?.stack ?? err?.message ?? err);
+      throw new Error(describeSendError(err));
+    }
   }
 
   async disconnect(tenantId: string, logout = false) {

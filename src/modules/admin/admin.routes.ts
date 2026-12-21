@@ -4,13 +4,21 @@ import type { Config } from '../../config/env.js';
 import type { Database } from '../../db/database.js';
 import { HttpError } from '../../lib/errors.js';
 import { asyncRoute, requireAdmin } from '../../middleware/auth.js';
+import {
+  DEFAULT_MIDDLEWARE_SETTINGS, PRESET_NAMES, loadMiddlewareSettings,
+  middlewareSettingsPatchSchema, middlewareSettingsSchema, presetSummaries,
+  saveMiddlewareSettings,
+} from '../middleware/settings.js';
+import {
+  MiddlewareControlError, type SessionManager,
+} from '../sessions/session-manager.js';
 
 /**
  * External WapiX admin panel APIs.
  * Guarded by dashboard JWT + admin role in DB (see ADMIN_EMAILS).
  * Admins see cross-tenant data by design; customers never reach these routes.
  */
-export function adminRoutes(config: Config, db: Database) {
+export function adminRoutes(config: Config, db: Database, sessions?: SessionManager) {
   const router = Router();
   router.use(requireAdmin(config, db));
 
@@ -56,6 +64,7 @@ export function adminRoutes(config: Config, db: Database) {
     )).c;
     const tenants = (await db.all(
       `SELECT t.id, t.name, t.plan_id AS plan, t.disabled, t.created_at,
+              t.middleware_preset,
               u.email AS owner_email, u.role AS owner_role,
               p.monthly_message_limit AS monthly_limit,
               COALESCE(s.status, 'closed') AS session_status, s.phone AS session_phone,
@@ -92,6 +101,116 @@ export function adminRoutes(config: Config, db: Database) {
     );
     if (!result.changes) throw new HttpError(404, 'Tenant not found');
     res.json({ ok: true, tenantId: req.params.id, disabled: parsed.data.disabled });
+  }));
+
+  // ---- Middleware Control -------------------------------------------------
+  // Middleware code/defaults are never changed here; admins only choose the
+  // supported wrapSocket config. Changes apply on each customer's next
+  // WhatsApp reconnect (there is no live config-change API in the middleware).
+
+  router.get('/middleware', asyncRoute(async (_req, res) => {
+    res.json({
+      settings: await loadMiddlewareSettings(db),
+      defaults: DEFAULT_MIDDLEWARE_SETTINGS,
+      presets: presetSummaries(),
+      appliesOn: 'next-reconnect',
+    });
+  }));
+
+  const saveSettings = async (settings: unknown) => {
+    const parsed = middlewareSettingsSchema.safeParse(settings);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      throw new HttpError(400, `Invalid middleware setting: ${issue.path.join('.')} ${issue.message}`);
+    }
+    const saved = await saveMiddlewareSettings(db, parsed.data);
+    sessions?.invalidateMiddlewareSettings();
+    return saved;
+  };
+
+  router.put('/middleware', asyncRoute(async (req, res) => {
+    res.json({ ok: true, settings: await saveSettings(req.body), appliesOn: 'next-reconnect' });
+  }));
+
+  router.patch('/middleware', asyncRoute(async (req, res) => {
+    const parsed = middlewareSettingsPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      throw new HttpError(400, `Invalid middleware setting: ${issue.path.join('.')} ${issue.message}`);
+    }
+    const merged = { ...(await loadMiddlewareSettings(db)), ...parsed.data };
+    res.json({ ok: true, settings: await saveSettings(merged), appliesOn: 'next-reconnect' });
+  }));
+
+  router.post('/middleware/reset', asyncRoute(async (_req, res) => {
+    res.json({
+      ok: true,
+      settings: await saveSettings({ ...DEFAULT_MIDDLEWARE_SETTINGS }),
+      appliesOn: 'next-reconnect',
+    });
+  }));
+
+  router.get('/middleware/health', asyncRoute(async (_req, res) => {
+    const tenants = await db.all(
+      `SELECT t.id, t.name, t.plan_id AS plan, t.middleware_preset,
+              u.email AS owner_email,
+              COALESCE(s.status, 'closed') AS session_status, s.phone AS session_phone
+       FROM tenants t
+       JOIN users u ON u.id = t.user_id
+       LEFT JOIN sessions s ON s.tenant_id = t.id
+       ORDER BY t.created_at DESC LIMIT 200`,
+    );
+    res.json({
+      customers: tenants.map((t: any) => ({
+        tenantId: t.id,
+        name: t.name,
+        ownerEmail: t.owner_email,
+        plan: t.plan,
+        middlewarePreset: t.middleware_preset ?? null,
+        storedStatus: t.session_status,
+        phone: t.session_phone ?? null,
+        // Live antiban stats when the session is running in this process;
+        // otherwise stored status only (stats fields null).
+        ...(sessions ? sessions.antibanHealth(t.id) : {
+          live: false, status: t.session_status, paused: false,
+          risk: null, riskScore: null, riskReasons: [], recommendation: null,
+          warmUp: null, rateLimiter: null, messagesAllowed: null,
+          messagesBlocked: null, appliedConfig: null,
+        }),
+      })),
+    });
+  }));
+
+  const pauseResume = (paused: boolean) => asyncRoute(async (req, res) => {
+    if (!sessions) throw new HttpError(503, 'Session manager unavailable');
+    const tenant = await db.get('SELECT id FROM tenants WHERE id = ?', req.params.id);
+    if (!tenant) throw new HttpError(404, 'Tenant not found');
+    try {
+      res.json({ ok: true, ...sessions.setAntibanPaused(req.params.id, paused) });
+    } catch (err) {
+      if (err instanceof MiddlewareControlError) throw new HttpError(err.status, err.message);
+      throw err;
+    }
+  });
+  router.post('/middleware/tenants/:id/pause', pauseResume(true));
+  router.post('/middleware/tenants/:id/resume', pauseResume(false));
+
+  // Per-customer preset override (null = global settings).
+  router.patch('/middleware/tenants/:id/preset', asyncRoute(async (req, res) => {
+    const parsed = z.object({
+      preset: z.enum(PRESET_NAMES).nullable(),
+    }).strict().safeParse(req.body);
+    if (!parsed.success) throw new HttpError(400, 'preset must be a valid preset name or null');
+    const result: any = await db.run(
+      'UPDATE tenants SET middleware_preset = ? WHERE id = ?',
+      parsed.data.preset, req.params.id,
+    );
+    if (!result.changes) throw new HttpError(404, 'Tenant not found');
+    sessions?.invalidateMiddlewareSettings();
+    res.json({
+      ok: true, tenantId: req.params.id,
+      middlewarePreset: parsed.data.preset, appliesOn: 'next-reconnect',
+    });
   }));
 
   return router;

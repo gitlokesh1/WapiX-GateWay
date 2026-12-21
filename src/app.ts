@@ -50,7 +50,7 @@ export function createApp(config: Config, opts: { pgPool?: any } = {}) {
   app.use('/api/api-keys', apiKeyRoutes(config, db));
   app.use('/api/sessions', sessionRoutes(config, db, sessions));
   app.use('/api', messageRoutes(config, db, sessions, queue));
-  app.use('/api/admin', adminRoutes(config, db));
+  app.use('/api/admin', adminRoutes(config, db, sessions));
   app.use('/api', tenantRoutes(config, db));
 
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));

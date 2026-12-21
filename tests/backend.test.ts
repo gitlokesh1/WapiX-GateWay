@@ -9,6 +9,9 @@ import { loadConfig } from '../src/config/env.js';
 import { generateApiKey, hashApiKey, hashPassword, signToken, verifyPassword, verifyToken } from '../src/lib/crypto.js';
 import { checkWebhookUrl } from '../src/lib/url-safety.js';
 import { normalizePhone, sendMessageSchema } from '../src/modules/messages/messages.routes.js';
+import { describeSendError } from '../src/modules/sessions/session-manager.js';
+import { wrapSocket } from 'baileys-antiban';
+import { EventEmitter } from 'node:events';
 
 async function boot(nodeEnv = 'test') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-test-'));
@@ -400,5 +403,247 @@ test('pairing code: not-ready socket times out cleanly (503, no hang)', async ()
       () => sessions.requestPairingCode('tenant-x', '919999999999'),
       (err: any) => err.status === 503,
     );
+  } finally { await close(); }
+});
+
+test('send regression: wrapped socket needs options object; gateway passes {} and maps cryptic errors', async () => {
+  // Real middleware (npm) around a fake Baileys socket, configured as gateway does.
+  const ev: any = new EventEmitter(); ev.process = undefined;
+  const raw: any = {
+    ev, user: { id: '919999999999:1@s.whatsapp.net' },
+    sendMessage: async (jid: string, content: any, options: any) => ({ key: { id: 'MSG1', remoteJid: jid }, content, options }),
+  };
+  const sock: any = wrapSocket(raw, {
+    preset: 'moderate', maxPerMinute: 8, maxPerHour: 200, maxPerDay: 1000,
+    autoPauseAt: 'high', logging: false,
+  } as any);
+  try {
+    // The bug: omitting per-call options throws inside the middleware.
+    await assert.rejects(
+      () => sock.sendMessage('918888888888@s.whatsapp.net', { text: 'hello test message' }),
+      /Cannot read properties of undefined \(reading 'circuitBreaker'\)/,
+    );
+    // The gateway fix: always pass {} — send succeeds, text unaltered.
+    const result = await sock.sendMessage('918888888888@s.whatsapp.net', { text: 'hello' }, {});
+    assert.equal(result.key.id, 'MSG1');
+    assert.equal(result.content.text, 'hello');
+  } finally { try { sock.antiban.destroy(); } catch { /* ignore */ } }
+
+  // Cryptic errors become a clear stored message; known errors pass through.
+  assert.match(describeSendError(new Error("Cannot read properties of undefined (reading 'circuitBreaker')")), /internal error/);
+  assert.equal(describeSendError(new Error('WhatsApp session is not connected')), 'WhatsApp session is not connected');
+});
+
+test('sendText passes empty options object to wrapped socket', async () => {
+  const { close, sessions } = await boot();
+  try {
+    let seen: any[] = [];
+    (sessions as any).sessions.set('tenant-send', {
+      tenantId: 'tenant-send', status: 'open', intentionalClose: false, reconnectAttempts: 0,
+      sock: { sendMessage: async (...args: any[]) => { seen = args; return { key: { id: 'MID9' } }; } },
+    });
+    const id = await sessions.sendText('tenant-send', '918888888888', 'namaste');
+    assert.equal(id, 'MID9');
+    assert.deepEqual(seen, ['918888888888@s.whatsapp.net', { text: 'namaste' }, {}]);
+  } finally { await close(); }
+});
+
+test('middleware control: defaults unchanged, CRUD validation, guard, health, pause 409', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-mw-test-'));
+  const config = loadConfig({
+    NODE_ENV: 'test', JWT_SECRET: 'test-secret-1234567890-abcdefghij',
+    DATA_DIR: dir, DATABASE_PATH: path.join(dir, 'test.db'), DATABASE_URL: '', LOG_LEVEL: 'silent',
+    ADMIN_EMAILS: 'admin@example.com',
+  });
+  const ctx = createApp(config);
+  const server = ctx.app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as any).port}`;
+  try {
+    const admin = await register(base, 'admin@example.com');
+    const customer = await register(base, 'customer@example.com');
+    const auth = { 'content-type': 'application/json', authorization: `Bearer ${admin.token}` };
+
+    // Guard: customer 403, anonymous 401.
+    assert.equal((await fetch(`${base}/api/admin/middleware`, {
+      headers: { authorization: `Bearer ${customer.token}` },
+    })).status, 403);
+    assert.equal((await fetch(`${base}/api/admin/middleware`)).status, 401);
+    assert.equal((await fetch(`${base}/api/admin/middleware/health`, {
+      headers: { authorization: `Bearer ${customer.token}` },
+    })).status, 403);
+
+    // Defaults are exactly the pre-Middleware-Control behaviour.
+    let res = await fetch(`${base}/api/admin/middleware`, { headers: auth });
+    assert.equal(res.status, 200);
+    const { settings, defaults, presets } = await res.json();
+    assert.deepEqual(settings, defaults);
+    assert.equal(settings.preset, 'moderate');
+    assert.deepEqual(
+      [settings.maxPerMinute, settings.maxPerHour, settings.maxPerDay, settings.autoPauseAt],
+      [8, 200, 1000, 'high'],
+    );
+    assert.equal(settings.legitimacySignals, true);
+    assert.equal(settings.groupOpGuard, true);
+    assert.equal(settings.autoRespond, false);
+    assert.equal(settings.minDelayMs, null); // preset value
+    assert.deepEqual(presets.map((p: any) => p.name),
+      ['conservative', 'moderate', 'aggressive', 'high-volume']);
+
+    // Dangerous / invalid values rejected.
+    for (const body of [
+      { maxPerMinute: 61 }, { maxPerMinute: 0 }, { preset: 'turbo' },
+      { autoPauseAt: 'never' }, { minDelayMs: 9000, maxDelayMs: 100 },
+      { maxPerHour: 5 }, // less than maxPerMinute 8
+      { legitimacySignals: 'yes' }, { unknown: 1 }, {},
+    ]) {
+      res = await fetch(`${base}/api/admin/middleware`, {
+        method: 'PATCH', headers: auth, body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 400, JSON.stringify(body));
+    }
+
+    // PATCH merges and persists; PUT replaces; reset restores defaults.
+    res = await fetch(`${base}/api/admin/middleware`, {
+      method: 'PATCH', headers: auth,
+      body: JSON.stringify({ preset: 'conservative', legitimacySignals: false, minDelayMs: 3000 }),
+    });
+    assert.equal(res.status, 200);
+    let saved = (await res.json()).settings;
+    assert.equal(saved.preset, 'conservative');
+    assert.equal(saved.legitimacySignals, false);
+    assert.equal(saved.minDelayMs, 3000);
+    assert.equal(saved.maxPerMinute, 8); // untouched field kept
+
+    res = await fetch(`${base}/api/admin/middleware/reset`, { method: 'POST', headers: auth, body: '{}' });
+    assert.equal(res.status, 200);
+    saved = (await res.json()).settings;
+    assert.deepEqual(saved, defaults);
+
+    // Health lists customers with stored status; pause without live session -> 409.
+    res = await fetch(`${base}/api/admin/middleware/health`, { headers: auth });
+    assert.equal(res.status, 200);
+    const { customers } = await res.json();
+    const cust = customers.find((c: any) => c.ownerEmail === 'customer@example.com');
+    assert.ok(cust);
+    assert.equal(cust.live, false);
+    assert.equal(cust.risk, null);
+    assert.equal(cust.middlewarePreset, null);
+
+    for (const action of ['pause', 'resume']) {
+      res = await fetch(`${base}/api/admin/middleware/tenants/${cust.tenantId}/${action}`, {
+        method: 'POST', headers: auth, body: '{}',
+      });
+      assert.equal(res.status, 409, action);
+    }
+    res = await fetch(`${base}/api/admin/middleware/tenants/nope/pause`, {
+      method: 'POST', headers: auth, body: '{}',
+    });
+    assert.equal(res.status, 404);
+
+    // Per-tenant preset override set + clear; invalid rejected.
+    res = await fetch(`${base}/api/admin/middleware/tenants/${cust.tenantId}/preset`, {
+      method: 'PATCH', headers: auth, body: JSON.stringify({ preset: 'conservative' }),
+    });
+    assert.equal(res.status, 200);
+    res = await fetch(`${base}/api/admin/middleware/tenants/${cust.tenantId}/preset`, {
+      method: 'PATCH', headers: auth, body: JSON.stringify({ preset: 'turbo' }),
+    });
+    assert.equal(res.status, 400);
+    res = await fetch(`${base}/api/admin/middleware/health`, { headers: auth });
+    assert.equal(
+      (await res.json()).customers.find((c: any) => c.tenantId === cust.tenantId).middlewarePreset,
+      'conservative',
+    );
+  } finally {
+    server.close();
+    await ctx.shutdown().catch(() => undefined);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('middleware control: session start passes saved settings to wrapSocket; pause/resume live', async () => {
+  const { buildWrapArgs, DEFAULT_MIDDLEWARE_SETTINGS } =
+    await import('../src/modules/middleware/settings.js');
+  const { SessionManager } = await import('../src/modules/sessions/session-manager.js');
+
+  // Default wrap args = previous hard-coded config + default wrapOptions.
+  const def = buildWrapArgs(DEFAULT_MIDDLEWARE_SETTINGS, '/tmp/antiban-state.json', false);
+  assert.deepEqual(def.config, {
+    preset: 'moderate', maxPerMinute: 8, maxPerHour: 200, maxPerDay: 1000,
+    autoPauseAt: 'high', persist: '/tmp/antiban-state.json', logging: false,
+  });
+  assert.deepEqual(def.wrapOptions, {
+    legitimacySignals: {}, groupOpGuard: {}, autoRespondToIncoming: false,
+  });
+
+  const { base, close, db, dir } = await boot();
+  try {
+    const a = await register(base, 'mw-session@test.com');
+    // Save non-default global settings + per-tenant preset override.
+    const { saveMiddlewareSettings } = await import('../src/modules/middleware/settings.js');
+    await saveMiddlewareSettings(db, {
+      ...DEFAULT_MIDDLEWARE_SETTINGS, legitimacySignals: false, minDelayMs: 3000,
+    });
+    await db.run('UPDATE tenants SET middleware_preset = ? WHERE id = ?', 'conservative', a.tenant.id);
+
+    const config = loadConfig({
+      NODE_ENV: 'test', JWT_SECRET: 'test-secret-1234567890-abcdefghij',
+      DATA_DIR: dir, DATABASE_PATH: path.join(dir, 'test.db'), DATABASE_URL: '', LOG_LEVEL: 'silent',
+    });
+    let captured: any = null;
+    let paused = false;
+    const ev: any = new EventEmitter();
+    const fakeSock: any = {
+      ev, user: { id: '919999999999:1@s.whatsapp.net' },
+      sendMessage: async () => ({ key: { id: 'X' } }),
+      end: () => undefined,
+    };
+    const manager = new SessionManager(config, db, { deliver: async () => undefined } as any, 1000, {
+      makeSocketFn: () => fakeSock,
+      wrapSocketFn: (sock: any, cfg: any, _warm: any, wrapOptions: any) => {
+        captured = { cfg, wrapOptions };
+        return Object.assign(Object.create(sock), {
+          antiban: {
+            pause: () => { paused = true; },
+            resume: () => { paused = false; },
+            getStats: () => ({
+              messagesAllowed: 3, messagesBlocked: 1,
+              health: { risk: 'low', score: 5, reasons: [], recommendation: 'ok' },
+              warmUp: { phase: 'warming', day: 2, totalDays: 10, todayLimit: 27, todaySent: 3 },
+              rateLimiter: { lastMinute: 1, lastHour: 3, lastDay: 3, limits: { perMinute: 5, perHour: 100, perDay: 800 } },
+            }),
+            getConfig: () => ({ maxPerMinute: 5, maxPerHour: 100, maxPerDay: 800, autoPauseAt: 'medium' }),
+          },
+        });
+      },
+    });
+    try {
+      await manager.start(a.tenant.id);
+      // Tenant preset wins for preset/limits; global toggle still applies;
+      // global minDelayMs is dropped because tenant preset supplies delays.
+      assert.equal(captured.cfg.preset, 'conservative');
+      assert.deepEqual(
+        [captured.cfg.maxPerMinute, captured.cfg.maxPerHour, captured.cfg.maxPerDay, captured.cfg.autoPauseAt],
+        [5, 100, 800, 'medium'],
+      );
+      assert.equal('minDelayMs' in captured.cfg, false);
+      assert.equal(captured.wrapOptions.legitimacySignals, false);
+      assert.deepEqual(captured.wrapOptions.groupOpGuard, {});
+
+      const health = manager.antibanHealth(a.tenant.id);
+      assert.equal(health.live, true);
+      assert.equal(health.risk, 'low');
+      assert.equal(health.warmUp.day, 2);
+
+      manager.setAntibanPaused(a.tenant.id, true);
+      assert.equal(paused, true);
+      assert.equal(manager.antibanHealth(a.tenant.id).paused, true);
+      manager.setAntibanPaused(a.tenant.id, false);
+      assert.equal(paused, false);
+      assert.throws(
+        () => manager.setAntibanPaused('no-such-tenant', true),
+        (err: any) => err.status === 409,
+      );
+    } finally { await manager.shutdown(); }
   } finally { await close(); }
 });

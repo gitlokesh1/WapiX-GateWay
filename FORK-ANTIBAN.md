@@ -52,10 +52,36 @@ npm run build   # tsc (ESM + d.ts) && tsc -p tsconfig.cjs.json (CJS) && node scr
 npm run test:check  # tsc --noEmit && manual test script
 ```
 
-STATUS: build/test not yet run in this workspace. The cloned content failed
-an automated execution-risk check, so install/build/test are paused until the
-user explicitly approves running this code locally. Inspection so far is
-read-only (file listing, package.json, LICENSE, type declarations).
+STATUS (2026-12-21): build/test still NOT run. The user approved
+"install karke test karo", but the cloned content failed the automated
+execution-risk check again in the follow-up session, so install/build/test
+remain paused pending a fresh explicit approval in that context. Inspection
+so far is read-only plain file viewing (package.json, LICENSE, wrapper.ts,
+presets.ts, antiban.ts, webhooks.ts). No fork source was modified.
+
+Read-only findings so far:
+- `src/webhooks.ts`: network POSTs only to user-configured webhook URLs,
+  Telegram (user-supplied bot token/chat), or Discord (user-supplied webhook
+  URL). No default third-party telemetry endpoint seen in this module.
+- `src/wrapper.ts`: `wrapSocket` returns `Object.create(sock)` with
+  `sendMessage` overridden and `.antiban` attached, so other socket methods
+  (including `requestPairingCode`) remain reachable via prototype.
+  Defaults to note: group-operation guard ON, legitimacy-signal injector
+  (typo injection + correction send) ON unless `legitimacySignals: false`
+  is passed in wrapOptions — the gateway does not pass wrapOptions today,
+  so customer message text may be altered/duplicated by design; admin
+  control should expose/disable this. Auto-respond to incoming is OFF by
+  default.
+- Admin-control surface (from antiban.ts/presets.ts): config at wrap time
+  (preset conservative/moderate/aggressive/high-volume, maxPerMinute/Hour/Day,
+  min/max/newChat delay, identical-message limits, burst, warmupDays,
+  day1Limit, growthFactor, inactivity threshold, autoPauseAt, group
+  multiplier/profiles, persist, logging, risk/timelock callbacks);
+  runtime read via `sock.antiban.getStats()` (allowed/blocked, health
+  risk/score/reasons, warmup day/limit, rate-limiter usage, delivery,
+  ban-recovery) and `getConfig()`; runtime control via `pause()`, `resume()`,
+  `reset()`, `exportState()/importState()`. No live config mutation API —
+  preset/limit changes apply on next session wrap (reconnect).
 
 ## API the gateway depends on
 

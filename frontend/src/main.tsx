@@ -20,6 +20,7 @@ const PlansPage = lazy(() => dash().then((m) => ({ default: m.PlansPage })));
 const adm = () => import('./pages/admin/AdminPages');
 const AdminOverviewPage = lazy(() => adm().then((m) => ({ default: m.AdminOverviewPage })));
 const AdminCustomersPage = lazy(() => adm().then((m) => ({ default: m.AdminCustomersPage })));
+const AdminMiddlewarePage = lazy(() => adm().then((m) => ({ default: m.AdminMiddlewarePage })));
 import './index.css';
 
 function NotFound({ to = '/', label = 'Go to Wapix home' }: { to?: string; label?: string }) {
@@ -78,6 +79,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             <Route path="/admin" element={<ProtectedRoute><AdminLayout /></ProtectedRoute>}>
               <Route index element={<AdminOverviewPage />} />
               <Route path="customers" element={<AdminCustomersPage />} />
+              <Route path="middleware" element={<AdminMiddlewarePage />} />
               <Route path="*" element={<NotFound to="/admin" label="Go to admin panel" />} />
             </Route>
 

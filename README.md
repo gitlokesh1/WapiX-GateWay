@@ -198,6 +198,7 @@ React + Vite + TypeScript + Ant Design (ConfigProvider theme: Wapix purple
 | `/app/plans` | Current plan + usage (upgrade = coming soon, no fake payment) |
 | `/admin` | WapiX Admin overview (admin role only): users, tenants, messages, sessions |
 | `/admin/customers` | Customers table: search, change plan, enable/disable tenant |
+| `/admin/middleware` | Middleware Control: anti-ban preset/limits/delays/warm-up/toggles, customer health (risk, warm-up, rate usage), pause/resume, per-customer preset override |
 
 ### Run locally (two terminals)
 
@@ -227,10 +228,31 @@ GET   /api/admin/stats
 GET   /api/admin/tenants?limit=100&offset=0&search=
 PATCH /api/admin/tenants/:id/plan      { "plan": "basic" }
 PATCH /api/admin/tenants/:id/disabled  { "disabled": true }
+GET   /api/admin/middleware            # settings + defaults + preset summaries
+PUT   /api/admin/middleware            # full settings (strict validation)
+PATCH /api/admin/middleware            # partial settings
+POST  /api/admin/middleware/reset      # back to defaults
+GET   /api/admin/middleware/health     # per-customer live antiban stats
+POST  /api/admin/middleware/tenants/:id/pause   # runtime pause (409 if not live)
+POST  /api/admin/middleware/tenants/:id/resume
+PATCH /api/admin/middleware/tenants/:id/preset  { "preset": "conservative" | null }
 ```
 
 Non-admins get `403`. A disabled tenant cannot send messages or connect a
 WhatsApp session (`403`), but can still log in and view the dashboard.
+
+### Middleware Control (admin panel)
+
+Middleware (`baileys-antiban`) ka code/defaults change nahi hota — admin panel
+sirf uski supported `wrapSocket` setting deta hai. Global settings DB
+(`settings` table) mein save hoti hain; defaults bilkul purane behaviour wale
+hain (preset `moderate`, 8/min, 200/hour, 1000/day, `autoPauseAt: high`,
+legitimacySignals ON, groupOpGuard ON, autoRespond OFF, delay/warm-up preset
+ke). Nullable field khali chhodo to preset ka value lagta hai. Setting
+customer ke **naye reconnect** par lagti hai (middleware mein live
+config-change API nahi hai); Pause/Resume turant lagta hai. Per-customer
+preset override set karo to woh customer us preset ke limits/delay/warm-up par
+chalta hai, feature toggles global wale rehte hain.
 
 Dashboard send/messages also accept the dashboard JWT (in addition to
 `x-api-key`), so customers can test from the UI without pasting an API key.
