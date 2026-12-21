@@ -1,5 +1,7 @@
 # WapiX Gateway — Proper Backend (v0.3, reviewed & strengthened)
 
+![Wapix logo](assets/wapix-logo.webp)
+
 Multi-tenant WhatsApp gateway that other platforms can buy and use via API:
 signup → get API key → connect WhatsApp by QR → send messages → receive webhooks.
 
