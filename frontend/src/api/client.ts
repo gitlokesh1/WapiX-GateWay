@@ -1,3 +1,5 @@
+import { getLang, localizeError } from '../i18n';
+
 const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '')
   ?? 'http://localhost:3000';
 
@@ -19,6 +21,7 @@ export interface SessionStatus {
   status: 'connecting' | 'qr' | 'open' | 'closed' | string;
   phone: string | null; qrDataUrl: string | null; qrExpiresAt: string | null;
   antibanStats?: unknown; updatedAt?: string | null;
+  hasStoredSession?: boolean; canRestart?: boolean; lastConnectedAt?: string | null;
 }
 export interface MessageRow {
   id: string; recipient: string; text: string; status: string;
@@ -84,7 +87,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     res = await fetch(`${API_URL}${path}`, { ...options, headers });
   } catch (err) {
     console.error('Wapix API unreachable:', API_URL, err);
-    throw new ApiError(0, 'Cannot reach Wapix right now. Check your internet connection and try again.');
+    throw new ApiError(0, localizeError('Cannot reach Wapix', getLang(), 0));
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -98,9 +101,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     }
     if (res.status >= 500) {
       console.error('Wapix API server error:', res.status, data?.error);
-      throw new ApiError(res.status, 'Something went wrong on our side. Please try again.');
+      throw new ApiError(res.status, localizeError(data?.error, getLang(), res.status));
     }
-    throw new ApiError(res.status, data?.error ?? `Request failed (${res.status})`);
+    throw new ApiError(res.status, localizeError(data?.error ?? `Request failed (${res.status})`, getLang(), res.status));
   }
   return data as T;
 }
@@ -119,6 +122,7 @@ export const api = {
 
   sessionStatus: () => request<SessionStatus>('/api/sessions/status'),
   sessionConnect: () => post<SessionStatus>('/api/sessions/connect'),
+  sessionRestart: () => post<SessionStatus>('/api/sessions/restart'),
   sessionDisconnect: (logout: boolean) => post<{ ok: boolean }>('/api/sessions/disconnect', { logout }),
   sessionPairingCode: (phone: string) =>
     post<{ code: string; phone: string; status: string }>('/api/sessions/pairing-code', { phone }),

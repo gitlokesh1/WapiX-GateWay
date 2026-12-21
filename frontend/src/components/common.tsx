@@ -14,7 +14,7 @@ import { useAuth } from '../auth/AuthContext';
 export function Logo({ height = 36, dark = false }: { height?: number; dark?: boolean }) {
   return (
     <Link to="/" style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44, paddingBlock: 5 }} aria-label="Wapix home">
-      <svg
+      <svg className="wapix-logo-svg"
         viewBox="60 145 620 165"
         height={height}
         width={(height * 620) / 165}
@@ -24,7 +24,7 @@ export function Logo({ height = 36, dark = false }: { height?: number; dark?: bo
       >
         <polygon points="70,155 150,155 185,235 220,155 300,155 215,300 155,300" fill="#5b00e6" />
         <polygon points="315,155 385,155 305,300 235,300" fill="#f5a800" />
-        <text
+        <text className="wapix-logo-text"
           x="410" y="270"
           fontFamily="Arial, Helvetica, sans-serif"
           fontSize="92" fontWeight="700"

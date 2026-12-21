@@ -2,12 +2,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import makeWASocket, { DisconnectReason, useMultiFileAuthState } from '@whiskeysockets/baileys';
+import makeWASocket, { DisconnectReason } from '@whiskeysockets/baileys';
 // Ready-made middleware only. We do NOT write our own anti-ban logic.
 import { wrapSocket } from 'baileys-antiban';
 import type { Config } from '../../config/env.js';
 import type { Database } from '../../db/database.js';
 import { nowIso } from '../../lib/crypto.js';
+import { AuthStateStore, type DbAuthState } from './auth-state.js';
 import type { WebhookService } from '../webhooks/webhook-service.js';
 import {
   buildWrapArgs, effectiveSettings, loadMiddlewareSettings,
@@ -25,6 +26,7 @@ type Session = {
   intentionalClose: boolean;
   reconnectAttempts: number;
   reconnectTimer?: ReturnType<typeof setTimeout>;
+  auth?: DbAuthState;
 };
 
 const QR_TTL_MS = 60_000;
@@ -34,6 +36,10 @@ const PAIRING_MIN_INTERVAL_MS = 30_000;
 const PAIRING_MAX_PER_HOUR = 5;
 
 export class PairingCodeError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+export class RestartSessionError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
@@ -66,6 +72,7 @@ export class SessionManager {
   private adminPaused = new Set<string>();
   private wrapSocketFn: WrapSocketFn;
   private makeSocketFn: (opts: any) => any;
+  private authStore: AuthStateStore;
 
   constructor(
     private config: Config,
@@ -76,6 +83,10 @@ export class SessionManager {
   ) {
     this.wrapSocketFn = deps.wrapSocketFn ?? (wrapSocket as unknown as WrapSocketFn);
     this.makeSocketFn = deps.makeSocketFn ?? ((opts: any) => makeWASocket(opts));
+    this.authStore = new AuthStateStore(db, config.sessionEncryptionKey);
+    if (config.sessionKeyIsFallback && config.NODE_ENV === 'production') {
+      console.warn('SESSION_ENCRYPTION_KEY is not set: stored WhatsApp sessions are encrypted with a JWT_SECRET-derived key. Set a dedicated SESSION_ENCRYPTION_KEY.');
+    }
   }
 
   /** Admin saved new settings: next session start must re-read them. */
@@ -141,14 +152,22 @@ export class SessionManager {
 
   private setStatus(tenantId: string, status: SessionStatus, phone?: string | null) {
     // Fire-and-forget persistence; live in-memory state is the source of truth.
+    const now = nowIso();
     void this.db.run(
-        `INSERT INTO sessions (tenant_id, status, phone, updated_at) VALUES (?,?,?,?)
+        `INSERT INTO sessions (tenant_id, status, phone, updated_at, last_connected_at) VALUES (?,?,?,?,?)
          ON CONFLICT(tenant_id) DO UPDATE SET status=excluded.status,
            phone=CASE WHEN excluded.status='closed' AND excluded.phone IS NULL THEN sessions.phone
                       ELSE COALESCE(excluded.phone, sessions.phone) END,
+           last_connected_at=CASE WHEN excluded.status='open' THEN excluded.last_connected_at
+                                  ELSE sessions.last_connected_at END,
            updated_at=excluded.updated_at`,
-        tenantId, status, phone ?? null, nowIso(),
+        tenantId, status, phone ?? null, now, status === 'open' ? now : null,
       ).catch(() => undefined); /* DB may be closing during shutdown */
+  }
+
+  /** True when a registered session is stored in DB (survives restart). */
+  async hasStoredSession(tenantId: string): Promise<boolean> {
+    return this.authStore.hasStoredSession(tenantId);
   }
 
   get(tenantId: string) { return this.sessions.get(tenantId); }
@@ -156,7 +175,8 @@ export class SessionManager {
 
   async status(tenantId: string) {
     const live = this.sessions.get(tenantId);
-    const row = await this.db.get('SELECT status, phone, updated_at FROM sessions WHERE tenant_id = ?', tenantId).catch(() => null);
+    const row = await this.db.get('SELECT status, phone, updated_at, last_connected_at FROM sessions WHERE tenant_id = ?', tenantId).catch(() => null);
+    const hasStoredSession = await this.authStore.hasStoredSession(tenantId).catch(() => false);
     const qrValid = live?.qrDataUrl && live.qrExpiresAt && live.qrExpiresAt > Date.now();
     let antibanStats: unknown = null;
     try { antibanStats = live?.sock?.antiban?.getStats?.() ?? null; } catch { /* ignore */ }
@@ -169,6 +189,11 @@ export class SessionManager {
       qrExpiresAt: qrValid ? new Date(live!.qrExpiresAt!).toISOString() : null,
       antibanStats,
       updatedAt: row?.updated_at ?? null,
+      // Stored (linked) session exists in DB: Restart can bring it back
+      // without QR/pairing code, even after a server restart.
+      hasStoredSession,
+      canRestart: hasStoredSession,
+      lastConnectedAt: row?.last_connected_at ?? null,
     };
   }
 
@@ -186,7 +211,11 @@ export class SessionManager {
     const authDir = this.authDir(tenantId);
     await fs.mkdir(authDir, { recursive: true, mode: 0o700 });
     try { await fs.chmod(authDir, 0o700); } catch { /* best effort */ }
-    const { state, saveCreds } = await useMultiFileAuthState(authDir);
+    // Auth state lives encrypted in the database (Postgres in production),
+    // so a linked session survives server restart without re-pairing.
+    // A legacy file-auth folder, if present, is imported once.
+    const auth = await this.authStore.load(tenantId, authDir);
+    const { state, saveCreds } = auth;
 
     const rawSock = this.makeSocketFn({
       auth: state,
@@ -208,7 +237,8 @@ export class SessionManager {
     const previous = this.sessions.get(tenantId);
     const session: Session = {
       tenantId, sock, status: 'connecting',
-      registered: Boolean((state as any)?.creds?.registered),
+      registered: auth.registered,
+      auth,
       intentionalClose: false,
       reconnectAttempts: previous?.reconnectAttempts ?? 0,
     };
@@ -239,6 +269,12 @@ export class SessionManager {
         session.qrExpiresAt = undefined;
         this.setStatus(tenantId, 'closed');
         const loggedOut = lastDisconnect?.error?.output?.statusCode === DisconnectReason.loggedOut;
+        if (loggedOut) {
+          // WhatsApp unlinked this device: stored creds are dead. Clear them
+          // so status/canRestart are honest and the user pairs fresh.
+          void this.authStore.clear(tenantId).catch(() => undefined);
+          void this.db.run('UPDATE sessions SET phone = NULL WHERE tenant_id = ?', tenantId).catch(() => undefined);
+        }
         const shouldReconnect = !loggedOut && !session.intentionalClose && !this.shuttingDown;
         if (!shouldReconnect) {
           if (this.sessions.get(tenantId) === session) this.sessions.delete(tenantId);
@@ -353,6 +389,32 @@ export class SessionManager {
     }
   }
 
+  /**
+   * Restart/Reconnect from stored auth: tear down the current socket
+   * (without logout) and reconnect with the database-stored credentials.
+   * No QR / pairing code needed when the device is still linked in
+   * WhatsApp. Throws 409 when nothing is stored.
+   */
+  async restart(tenantId: string) {
+    if (!(await this.authStore.hasStoredSession(tenantId))) {
+      throw new RestartSessionError(
+        409,
+        'No saved WhatsApp session to restart. Connect via QR or pairing code first.',
+      );
+    }
+    const existing = this.sessions.get(tenantId);
+    if (existing) {
+      existing.intentionalClose = true;
+      if (existing.reconnectTimer) clearTimeout(existing.reconnectTimer);
+      try { existing.sock.end?.(undefined); } catch { /* ignore */ }
+      try { existing.sock.ev?.removeAllListeners?.(); } catch { /* ignore */ }
+      await existing.auth?.flush().catch(() => undefined);
+      if (this.sessions.get(tenantId) === existing) this.sessions.delete(tenantId);
+    }
+    await this.start(tenantId);
+    return this.status(tenantId);
+  }
+
   async disconnect(tenantId: string, logout = false) {
     const session = this.sessions.get(tenantId);
     if (session) {
@@ -367,7 +429,9 @@ export class SessionManager {
     }
     this.setStatus(tenantId, 'closed', logout ? null : undefined);
     if (logout) {
-      // Remove stored credentials so the number must scan QR again.
+      // Remove stored credentials (DB + legacy files) so the number must
+      // scan QR / enter a pairing code again.
+      await this.authStore.clear(tenantId).catch(() => undefined);
       await fs.rm(this.authDir(tenantId), { recursive: true, force: true }).catch(() => undefined);
       await this.db.run('UPDATE sessions SET phone = NULL WHERE tenant_id = ?', tenantId).catch(() => undefined);
     }
@@ -378,6 +442,8 @@ export class SessionManager {
     this.shuttingDown = true;
     const all = [...this.sessions.values()];
     this.sessions.clear();
+    // Let queued auth writes land so creds/keys are current after restart.
+    await Promise.allSettled(all.map((s) => s.auth?.flush()));
     for (const session of all) {
       session.intentionalClose = true;
       if (session.reconnectTimer) clearTimeout(session.reconnectTimer);
@@ -386,11 +452,39 @@ export class SessionManager {
     }
   }
 
-  /** Best-effort reconnect after restart for previously active sessions. */
-  async restoreAll() {
-    const rows = await this.db.all("SELECT tenant_id FROM sessions WHERE status IN ('open','connecting','qr')");
-    for (const row of rows) {
-      this.start(row.tenant_id).catch((err) => console.error('restore failed', row.tenant_id, err?.message));
-    }
+  /**
+   * Auto-restore after server restart: tenants whose session was active
+   * (open/connecting) and whose linked credentials are stored in DB are
+   * reconnected automatically — no QR/pairing code. Staggered with bounded
+   * concurrency so a boot with many tenants does not stampede WhatsApp.
+   * Tenants who disconnected manually (status closed) are left alone;
+   * they can use Restart. Disabled tenants are skipped.
+   */
+  async restoreAll(concurrency = 3, staggerMs = 500): Promise<string[]> {
+    const rows = await this.db.all(
+      `SELECT s.tenant_id FROM sessions s JOIN tenants t ON t.id = s.tenant_id
+       WHERE s.status IN ('open','connecting') AND COALESCE(t.disabled, 0) = 0`,
+    ).catch(() => []);
+    const restored: string[] = [];
+    let index = 0;
+    const worker = async () => {
+      while (index < rows.length) {
+        const row = rows[index++];
+        try {
+          if (!(await this.authStore.hasStoredSession(row.tenant_id))) continue;
+          await this.start(row.tenant_id);
+          restored.push(row.tenant_id);
+        } catch (err: any) {
+          console.error('restore failed', row.tenant_id, err?.message);
+        }
+        if (staggerMs > 0 && index < rows.length) {
+          await new Promise((r) => setTimeout(r, staggerMs));
+        }
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.max(1, Math.min(concurrency, rows.length || 1)) }, worker),
+    );
+    return restored;
   }
 }

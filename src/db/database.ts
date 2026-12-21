@@ -85,6 +85,11 @@ const SCHEMA = `
     provider_message_id TEXT, error TEXT, attempts INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS whatsapp_auth (
+    tenant_id TEXT NOT NULL REFERENCES tenants(id),
+    key_id TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, key_id)
+  );
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
   );
@@ -112,6 +117,7 @@ const ADDED_COLUMNS: Array<[string, string, string]> = [
   ['tenants', 'disabled', 'disabled INTEGER NOT NULL DEFAULT 0'],
   // Per-tenant middleware preset override (NULL = global settings).
   ['tenants', 'middleware_preset', 'middleware_preset TEXT'],
+  ['sessions', 'last_connected_at', 'last_connected_at TEXT'],
 ];
 
 const PLAN_SEED: Array<[string, string, number, number]> = [
@@ -124,8 +130,9 @@ const PLAN_SEED: Array<[string, string, number, number]> = [
  * Async data layer with two backends behind one interface:
  * - PostgreSQL when DATABASE_URL is set (Render production): users, tenants,
  *   API keys, messages etc. live outside the web service, so they survive
- *   restarts/redeploys. WhatsApp session files stay on local disk (DATA_DIR)
- *   and are lost on restart — the user just reconnects via QR/pairing code.
+ *   restarts/redeploys. WhatsApp auth state is stored encrypted in the
+ *   whatsapp_auth table, so linked sessions also survive restarts and
+ *   reconnect without QR/pairing code.
  * - SQLite file otherwise (local dev + tests): zero setup, same SQL.
  */
 export class Database implements DbHandle {

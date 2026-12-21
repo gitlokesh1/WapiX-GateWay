@@ -647,3 +647,176 @@ test('middleware control: session start passes saved settings to wrapSocket; pau
     } finally { await manager.shutdown(); }
   } finally { await close(); }
 });
+
+test('db auth state: encrypted round-trip of creds + signal keys, clear, wrong key', async () => {
+  const { AuthStateStore, deriveSessionKey, encryptValue, decryptValue } =
+    await import('../src/modules/sessions/auth-state.js');
+  const { initAuthCreds } = await import('@whiskeysockets/baileys');
+
+  // Encryption primitive: round-trip + tamper/wrong-key rejection.
+  const key = deriveSessionKey('unit-test-session-secret');
+  const sealed = encryptValue(key, 'tenant1', 'creds', 'hello-secret');
+  assert.equal(sealed.includes('hello-secret'), false);
+  assert.equal(decryptValue(key, 'tenant1', 'creds', sealed), 'hello-secret');
+  assert.throws(() => decryptValue(deriveSessionKey('other-secret'), 'tenant1', 'creds', sealed));
+  assert.throws(() => decryptValue(key, 'tenant2', 'creds', sealed)); // AAD binds tenant
+
+  const { base, close, db } = await boot();
+  try {
+    const a = await register(base, 'auth-state@test.com');
+    const store = new AuthStateStore(db, 'unit-test-session-secret');
+    assert.equal(await store.hasStoredSession(a.tenant.id), false);
+
+    const first = await store.load(a.tenant.id);
+    assert.equal(first.registered, false);
+    // Simulate pairing: Baileys mutates creds, then saveCreds persists.
+    first.state.creds.registered = true;
+    first.state.creds.me = { id: '919999999999:1@s.whatsapp.net', name: 'Biz' };
+    await first.saveCreds();
+    await first.state.keys.set({
+      'pre-key': { 1: { public: Buffer.from([1, 2, 3]), private: Buffer.from([4, 5, 6]) } },
+      session: { '919999999999.1': Buffer.from([9, 8, 7]) },
+      'sender-key': { '123@g.us::919999999999.1': Buffer.from([3, 3, 3]) },
+    });
+    await first.flush();
+    assert.equal(await store.hasStoredSession(a.tenant.id), true);
+
+    // Stored rows are encrypted, never plaintext creds.
+    const rows = await db.all('SELECT key_id, value FROM whatsapp_auth WHERE tenant_id = ?', a.tenant.id);
+    assert.equal(rows.length, 4);
+    for (const row of rows) assert.equal(String(row.value).startsWith('v1:'), true);
+
+    // Fresh load (simulated server restart) restores everything, Buffers intact.
+    const second = await store.load(a.tenant.id);
+    assert.equal(second.registered, true);
+    assert.equal(second.state.creds.me.id, '919999999999:1@s.whatsapp.net');
+    assert.ok(Buffer.isBuffer(second.state.creds.noiseKey.private));
+    const preKeys = await second.state.keys.get('pre-key', ['1', 'missing']);
+    assert.deepEqual([...preKeys['1'].public], [1, 2, 3]);
+    assert.equal(preKeys.missing, undefined);
+    const sessions = await second.state.keys.get('session', ['919999999999.1']);
+    assert.deepEqual([...sessions['919999999999.1']], [9, 8, 7]);
+    const listed: string[] = [];
+    for await (const id of second.state.keys.listIds('sender-key')) listed.push(id);
+    assert.deepEqual(listed, ['123@g.us::919999999999.1']);
+
+    // Delete via set(null), clear() keeps creds, clear(tenant) removes all.
+    await second.state.keys.set({ 'pre-key': { 1: null } });
+    assert.deepEqual(await second.state.keys.get('pre-key', ['1']), {});
+    await second.state.keys.clear();
+    assert.equal(await store.hasStoredSession(a.tenant.id), true);
+    assert.deepEqual(await second.state.keys.get('session', ['919999999999.1']), {});
+    await store.clear(a.tenant.id);
+    assert.equal(await store.hasStoredSession(a.tenant.id), false);
+
+    // Wrong encryption key -> stored session unreadable, treated as none.
+    const third = await store.load(a.tenant.id);
+    third.state.creds.registered = true;
+    await third.saveCreds();
+    const wrongKeyStore = new AuthStateStore(db, 'rotated-secret');
+    assert.equal(await wrongKeyStore.hasStoredSession(a.tenant.id), false);
+    void initAuthCreds;
+  } finally { await close(); }
+});
+
+test('restart endpoint: 409 without stored session, disabled 403, status fields', async () => {
+  const { base, close, db } = await boot();
+  try {
+    const a = await register(base, 'restart-none@test.com');
+    const auth = { 'content-type': 'application/json', authorization: `Bearer ${a.token}` };
+
+    let res = await fetch(`${base}/api/sessions/status`, { headers: auth });
+    let body = await res.json();
+    assert.equal(body.hasStoredSession, false);
+    assert.equal(body.canRestart, false);
+    assert.equal(body.lastConnectedAt, null);
+
+    res = await fetch(`${base}/api/sessions/restart`, { method: 'POST', headers: auth, body: '{}' });
+    assert.equal(res.status, 409);
+    assert.match((await res.json()).error, /No saved WhatsApp session/);
+
+    await db.run('UPDATE tenants SET disabled = 1 WHERE id = ?', a.tenant.id);
+    res = await fetch(`${base}/api/sessions/restart`, { method: 'POST', headers: auth, body: '{}' });
+    assert.equal(res.status, 403);
+  } finally { await close(); }
+});
+
+test('session restart + boot restore use stored auth without pairing; logout clears', async () => {
+  const { SessionManager } = await import('../src/modules/sessions/session-manager.js');
+  const { AuthStateStore } = await import('../src/modules/sessions/auth-state.js');
+  const { base, close, db, dir } = await boot();
+  try {
+    const a = await register(base, 'restart-ok@test.com');
+    const config = loadConfig({
+      NODE_ENV: 'test', JWT_SECRET: 'test-secret-1234567890-abcdefghij',
+      DATA_DIR: dir, DATABASE_PATH: path.join(dir, 'test.db'), DATABASE_URL: '', LOG_LEVEL: 'silent',
+    });
+
+    // Seed a registered stored session, as if paired before a restart.
+    const store = new AuthStateStore(db, config.sessionEncryptionKey);
+    const seeded = await store.load(a.tenant.id);
+    seeded.state.creds.registered = true;
+    seeded.state.creds.me = { id: '919999999999:1@s.whatsapp.net', name: 'Biz' };
+    await seeded.saveCreds();
+    await db.run(
+      "INSERT INTO sessions (tenant_id, status, phone, updated_at) VALUES (?,?,?,?)",
+      a.tenant.id, 'open', '919999999999', new Date().toISOString(),
+    );
+
+    const sockets: any[] = [];
+    const makeManager = () => new SessionManager(
+      config, db, { deliver: async () => undefined } as any, 1000, {
+        makeSocketFn: (opts: any) => {
+          const ev: any = new EventEmitter();
+          const sock: any = {
+            ev, auth: opts.auth, user: { id: '919999999999:1@s.whatsapp.net' },
+            sendMessage: async () => ({ key: { id: 'X' } }),
+            end: () => undefined, logout: async () => undefined,
+          };
+          sockets.push(sock);
+          return sock;
+        },
+        wrapSocketFn: (sock: any) => sock,
+      },
+    );
+
+    // Boot restore: previously-open tenant with stored creds reconnects,
+    // socket receives registered creds (no QR/pairing needed).
+    const manager = makeManager();
+    try {
+      const restored = await manager.restoreAll(2, 0);
+      assert.deepEqual(restored, [a.tenant.id]);
+      assert.equal(sockets.length, 1);
+      assert.equal(sockets[0].auth.creds.registered, true);
+      sockets[0].ev.emit('connection.update', { connection: 'open' });
+      await new Promise((r) => setTimeout(r, 50));
+      let status = await manager.status(a.tenant.id);
+      assert.equal(status.status, 'open');
+      assert.equal(status.hasStoredSession, true);
+      assert.equal(status.canRestart, true);
+      assert.ok(status.lastConnectedAt);
+
+      // Manual restart: old socket torn down, new socket from stored auth.
+      const restarted = await manager.restart(a.tenant.id);
+      assert.equal(sockets.length, 2);
+      assert.equal(sockets[1].auth.creds.registered, true);
+      assert.equal(restarted.canRestart, true);
+      sockets[1].ev.emit('connection.update', { connection: 'open' });
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal((await manager.status(a.tenant.id)).status, 'open');
+
+      // Logout clears stored auth: restart no longer possible.
+      await manager.disconnect(a.tenant.id, true);
+      assert.equal(await store.hasStoredSession(a.tenant.id), false);
+      status = await manager.status(a.tenant.id);
+      assert.equal(status.canRestart, false);
+      await assert.rejects(
+        () => manager.restart(a.tenant.id),
+        (err: any) => err.status === 409,
+      );
+
+      // Boot restore skips tenants without stored creds / closed status.
+      assert.deepEqual(await manager.restoreAll(2, 0), []);
+    } finally { await manager.shutdown(); }
+  } finally { await close(); }
+});

@@ -12,6 +12,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { StatusTag, formatDate } from '../../components/common';
 
 const { Title, Paragraph, Text } = Typography;
+import { localizeError, useLang } from '../../i18n';
 
 function useLoad<T>(fn: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
@@ -29,30 +30,49 @@ function useLoad<T>(fn: () => Promise<T>, deps: unknown[] = []) {
 }
 
 export function OverviewPage() {
+  const { t, lang } = useLang();
   const { tenant } = useAuth();
   const usage = useLoad<Usage>(() => api.usage());
   const session = useLoad<SessionStatus>(() => api.sessionStatus());
+  const [restartBusy, setRestartBusy] = useState(false);
+  const restartSession = async () => {
+    setRestartBusy(true);
+    try {
+      const res = await api.sessionRestart();
+      session.setData(res);
+      message.success(t('sessionRestarting'));
+      // Poll a few times until the restored session reports Connected.
+      for (let i = 0; i < 10; i++) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const s = await api.sessionStatus().catch(() => null);
+        if (!s) break;
+        session.setData(s);
+        if (s.status === 'open' || s.status === 'closed') break;
+      }
+    } catch (err: any) { message.error(err.message); }
+    finally { setRestartBusy(false); }
+  };
   const percent = usage.data
     ? Math.min(100, Math.round((usage.data.usedThisMonth / Math.max(1, usage.data.monthlyLimit)) * 100))
     : 0;
   return (
     <>
-      <Title level={3}>Overview{tenant?.name ? ` — ${tenant.name}` : ''}</Title>
+      <Title level={3}>{t('overview')}{tenant?.name ? ` — ${tenant.name}` : ''}</Title>
       {(usage.error || session.error) && (
         <Alert type="error" showIcon style={{ marginBottom: 16 }}
           message={usage.error ?? session.error}
-          action={<Button size="small" onClick={() => { usage.reload(); session.reload(); }}>Retry</Button>} />
+          action={<Button size="small" onClick={() => { usage.reload(); session.reload(); }}>{t('retry')}</Button>} />
       )}
       <Row gutter={[16, 16]}>
         <Col xs={12} lg={6}>
           <Card loading={usage.loading} style={{ height: '100%' }}>
-            <Statistic title="Current plan" valueStyle={{ overflowWrap: 'anywhere' }} value={usage.data?.plan ?? '—'} />
+            <Statistic title={t('currentPlan')} valueStyle={{ overflowWrap: 'anywhere' }} value={usage.data?.plan ?? '—'} />
             <Link to="/app/plans">View plans</Link>
           </Card>
         </Col>
         <Col xs={12} lg={6}>
           <Card loading={usage.loading} style={{ height: '100%' }}>
-            <Statistic title="Messages this month" valueStyle={{ overflowWrap: 'anywhere' }}
+            <Statistic title={t('messagesThisMonth')} valueStyle={{ overflowWrap: 'anywhere' }}
               value={usage.data?.usedThisMonth ?? '—'}
               suffix={`/ ${usage.data?.monthlyLimit.toLocaleString('en-IN') ?? '—'}`} />
             <Progress percent={percent} size="small" />
@@ -60,12 +80,12 @@ export function OverviewPage() {
         </Col>
         <Col xs={12} lg={6}>
           <Card loading={usage.loading} style={{ height: '100%' }}>
-            <Statistic title="Remaining" valueStyle={{ overflowWrap: 'anywhere' }} value={usage.data?.remaining ?? '—'} />
+            <Statistic title={t('remaining')} valueStyle={{ overflowWrap: 'anywhere' }} value={usage.data?.remaining ?? '—'} />
           </Card>
         </Col>
         <Col xs={12} lg={6}>
           <Card loading={session.loading} style={{ height: '100%' }}>
-            <Statistic title="WhatsApp session" valueRender={() => (
+            <Statistic title={t('whatsappSession')} valueRender={() => (
               <Space wrap>
                 {session.data ? <StatusTag status={session.data.status} /> : <Text>—</Text>}
                 {session.data?.phone && <Text>{session.data.phone}</Text>}
@@ -74,10 +94,18 @@ export function OverviewPage() {
             <Link to="/app/connect">
               {session.data?.status === 'open' ? 'Manage connection' : 'Connect your number'}
             </Link>
+            {session.data?.canRestart && session.data.status !== 'open' && (
+              <div style={{ marginTop: 8 }}>
+                <Button type="primary" icon={<ReloadOutlined />} loading={restartBusy}
+                  style={{ minHeight: 44 }} onClick={restartSession}>
+                  {restartBusy ? t('restarting') : t('restartSession')}
+                </Button>
+              </div>
+            )}
           </Card>
         </Col>
       </Row>
-      <Card style={{ marginTop: 16 }} title="Quick start">
+      <Card style={{ marginTop: 16 }} title={t('quickStart')}>
         <ol style={{ marginBottom: 0, paddingLeft: 20, lineHeight: 2 }}>
           <li><Link to="/app/connect">Connect your WhatsApp number</Link> by scanning the QR code.</li>
           <li><Link to="/app/api-keys">Create an API key</Link> and save it safely.</li>
@@ -90,6 +118,7 @@ export function OverviewPage() {
 }
 
 export function ConnectPage() {
+  const { t, lang } = useLang();
   const [status, setStatus] = useState<SessionStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -160,7 +189,18 @@ export function ConnectPage() {
     try {
       await navigator.clipboard.writeText(pairCode.replace('-', ''));
       message.success('Pairing code copied.');
-    } catch { message.error('Copy nahi hua — code dekh kar khud type kar do.'); }
+    } catch { message.error(t('errCopy')); }
+  };
+
+  const restart = async () => {
+    setBusy(true); setError(null);
+    try {
+      const res = await api.sessionRestart();
+      setStatus(res);
+      setPollUntil(Date.now() + 60000); // keep checking until Connected
+      message.success(t('sessionRestarting'));
+    } catch (err: any) { setError(err.message); }
+    finally { setBusy(false); }
   };
 
   const disconnect = async (logout: boolean) => {
@@ -175,7 +215,7 @@ export function ConnectPage() {
 
   return (
     <>
-      <Title level={3}>Connect WhatsApp</Title>
+      <Title level={3}>{t('connectWhatsApp')}</Title>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
       <Card>
         <Space direction="vertical" size="large" style={{ width: '100%' }}>
@@ -185,7 +225,7 @@ export function ConnectPage() {
               : <StatusTag status={status?.status ?? 'closed'} />}
             {status?.phone && <Text>Number: {status.phone}</Text>}
             <Button icon={<ReloadOutlined />} loading={loading} disabled={busy}
-              onClick={() => { setLoading(true); refresh(); }}>Refresh</Button>
+              onClick={() => { setLoading(true); refresh(); }}>{t('refresh')}</Button>
           </Space>
 
           {status?.status === 'open' ? (
@@ -202,6 +242,16 @@ export function ConnectPage() {
               </Space>
             </>
           ) : (
+            <>
+            {status?.canRestart && (
+              <Alert type="info" showIcon message={t('restartSessionHint')}
+                description={(
+                  <Button type="primary" icon={<ReloadOutlined />} loading={busy}
+                    style={{ minHeight: 44, marginTop: 8 }} onClick={restart}>
+                    {busy ? t('restarting') : t('restartSession')}
+                  </Button>
+                )} />
+            )}
             <Tabs
               defaultActiveKey="qr"
               items={[
@@ -280,6 +330,7 @@ export function ConnectPage() {
                 },
               ]}
             />
+            </>
           )}
         </Space>
       </Card>
@@ -288,6 +339,7 @@ export function ConnectPage() {
 }
 
 export function ApiKeysPage() {
+  const { t, lang } = useLang();
   const keys = useLoad<{ apiKeys: ApiKeyRow[] }>(() => api.listApiKeys());
   const [name, setName] = useState('Default');
   const [busy, setBusy] = useState(false);
@@ -305,20 +357,20 @@ export function ApiKeysPage() {
 
   return (
     <>
-      <Title level={3}>API Keys</Title>
+      <Title level={3}>{t('apiKeys')}</Title>
       <Paragraph type="secondary">
         Use a key in the <Text code>x-api-key</Text> header when calling the Wapix API.
         The full key is shown only once.
       </Paragraph>
       {keys.error && <Alert type="error" showIcon message={keys.error} style={{ marginBottom: 16 }}
-        action={<Button size="small" onClick={keys.reload}>Retry</Button>} />}
+        action={<Button size="small" onClick={keys.reload}>{t('retry')}</Button>} />}
       <Card style={{ marginBottom: 16 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           <Input value={name} onChange={(e) => setName(e.target.value)}
             onPressEnter={create}
             placeholder="Key name, e.g. Website" maxLength={80}
             style={{ flex: '1 1 220px', maxWidth: 360 }} />
-          <Button type="primary" loading={busy} onClick={create}>Create API key</Button>
+          <Button type="primary" loading={busy} onClick={create}>{t('createApiKey')}</Button>
         </div>
       </Card>
       <Table rowKey="id" loading={keys.loading} dataSource={keys.data?.apiKeys ?? []}
@@ -346,7 +398,7 @@ export function ApiKeysPage() {
             }}>Revoke</Button>
           ) },
         ]} />
-      <Modal open={Boolean(newKey)} title="Save your API key now" footer={null}
+      <Modal open={Boolean(newKey)} title={t('saveApiKey')} footer={null}
         closable={false} maskClosable={false}>
         <Alert type="warning" showIcon style={{ marginBottom: 16 }}
           message="This key will not be shown again. Copy it and store it safely." />
@@ -357,7 +409,7 @@ export function ApiKeysPage() {
               await navigator.clipboard.writeText(newKey ?? '');
               message.success('API key copied');
             } catch {
-              message.error('Copy failed — tap the key, select it, and copy manually.');
+              message.error(t('errCopy'));
             }
           }}>Copy</Button>
         </Space.Compact>
@@ -370,13 +422,14 @@ export function ApiKeysPage() {
 }
 
 export function SendMessagePage() {
+  const { t, lang } = useLang();
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notConnected, setNotConnected] = useState(false);
   const [busy, setBusy] = useState(false);
   return (
     <>
-      <Title level={3}>Send test message</Title>
+      <Title level={3}>{t('sendTest')}</Title>
       <Paragraph type="secondary">
         Your WhatsApp number must be <Link to="/app/connect">connected</Link> first.
         Send only to people who opted in or messaged you first.
@@ -417,7 +470,7 @@ export function SendMessagePage() {
               : Promise.reject(new Error('Please confirm the recipient opted in')) }]}>
             <Checkbox>This person opted in or messaged us first</Checkbox>
           </Form.Item>
-          <Button type="primary" htmlType="submit" loading={busy}>Send message</Button>
+          <Button type="primary" htmlType="submit" loading={busy}>{t('sendMessage')}</Button>
         </Form>
       </Card>
     </>
@@ -425,6 +478,7 @@ export function SendMessagePage() {
 }
 
 export function MessagesPage() {
+  const { t, lang } = useLang();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [status, setStatus] = useState<string | undefined>(undefined);
@@ -446,15 +500,15 @@ export function MessagesPage() {
 
   return (
     <>
-      <Title level={3}>Messages</Title>
+      <Title level={3}>{t('messages')}</Title>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
-        action={<Button size="small" onClick={reload}>Retry</Button>} />}
+        action={<Button size="small" onClick={reload}>{t('retry')}</Button>} />}
       <Space style={{ marginBottom: 16 }} wrap>
         <Select allowClear placeholder="All statuses" style={{ width: 180 }} value={status}
           onChange={(v) => { setStatus(v); setPage(1); }}
           options={['queued', 'sending', 'sent', 'failed', 'blocked']
             .map((s) => ({ value: s, label: s }))} />
-        <Button icon={<ReloadOutlined />} onClick={reload}>Refresh</Button>
+        <Button icon={<ReloadOutlined />} onClick={reload}>{t('refresh')}</Button>
       </Space>
       <Table rowKey="id" loading={loading} dataSource={data?.messages ?? []} scroll={{ x: 820 }}
         locale={{ emptyText: (
@@ -478,27 +532,27 @@ export function MessagesPage() {
           { title: 'Error', dataIndex: 'error', width: 300,
             render: (v: string | null) => v ? (
               <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                <span style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>{v}</span>
+                <span style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>{localizeError(v, lang)}</span>
                 <Button size="small" icon={<CopyOutlined />}
                   style={{ minHeight: 44, minWidth: 44 }}
                   aria-label="Copy full error"
                   onClick={async () => {
                     try {
-                      await navigator.clipboard.writeText(v);
-                      message.success('Error copy ho gaya');
+                      await navigator.clipboard.writeText(`${localizeError(v, lang)}\n\nOriginal: ${v}`);
+                      message.success(t('errorCopied'));
                     } catch {
                       // Clipboard blocked (insecure context/permission): select
                       // the text in a prompt-free way via a temporary textarea.
                       const ta = document.createElement('textarea');
-                      ta.value = v; ta.style.position = 'fixed'; ta.style.opacity = '0';
+                      ta.value = `${localizeError(v, lang)}\n\nOriginal: ${v}`; ta.style.position = 'fixed'; ta.style.opacity = '0';
                       document.body.appendChild(ta); ta.select();
                       const ok = document.execCommand?.('copy');
                       ta.remove();
-                      if (ok) message.success('Error copy ho gaya');
-                      else message.error('Copy nahi hua — error text ko long-press karke copy karo.');
+                      if (ok) message.success(t('errorCopied'));
+                      else message.error(t('errCopy'));
                     }
                   }}>
-                  Copy error
+                  {t('copyError')}
                 </Button>
               </Space>
             ) : '—' },
@@ -509,6 +563,7 @@ export function MessagesPage() {
 }
 
 export function WebhookPage() {
+  const { t, lang } = useLang();
   const { tenant, refresh } = useAuth();
   const [busy, setBusy] = useState(false);
   const [savedSecret, setSavedSecret] = useState<string | null>(null);
@@ -516,7 +571,7 @@ export function WebhookPage() {
 
   return (
     <>
-      <Title level={3}>Webhook</Title>
+      <Title level={3}>{t('webhook')}</Title>
       <Paragraph type="secondary">
         When a customer replies on WhatsApp, Wapix sends a signed POST request to your URL.
         Verify the <Text code style={{ whiteSpace: 'nowrap' }}>x-gateway-signature</Text> header
@@ -554,7 +609,7 @@ export function WebhookPage() {
             <Input.Password placeholder="Auto-generated if empty" />
           </Form.Item>
           <Space wrap>
-            <Button type="primary" htmlType="submit" loading={busy}>Save webhook</Button>
+            <Button type="primary" htmlType="submit" loading={busy}>{t('saveWebhook')}</Button>
             {tenant?.webhook_url && (
               <Popconfirm title="Delete webhook? Replies will stop reaching your server."
                 placement="topRight" overlayStyle={{ maxWidth: 'calc(100vw - 32px)' }}
@@ -566,7 +621,7 @@ export function WebhookPage() {
                     await refresh();
                   } catch (err: any) { message.error(err.message); }
                 }}>
-                <Button danger>Delete</Button>
+                <Button danger>{t('delete')}</Button>
               </Popconfirm>
             )}
           </Space>
@@ -577,14 +632,15 @@ export function WebhookPage() {
 }
 
 export function PlansPage() {
+  const { t, lang } = useLang();
   const plans = useLoad<{ plans: Plan[] }>(() => api.plans());
   const usage = useLoad<Usage>(() => api.usage());
   return (
     <>
-      <Title level={3}>Plans</Title>
+      <Title level={3}>{t('plans')}</Title>
       {(plans.error || usage.error) && (
         <Alert type="error" showIcon message={plans.error ?? usage.error} style={{ marginBottom: 16 }}
-          action={<Button size="small" onClick={() => { plans.reload(); usage.reload(); }}>Retry</Button>} />
+          action={<Button size="small" onClick={() => { plans.reload(); usage.reload(); }}>{t('retry')}</Button>} />
       )}
       {usage.data && (
         <Alert type="info" showIcon style={{ marginBottom: 16 }}
@@ -614,7 +670,7 @@ export function PlansPage() {
                   {plan.monthly_message_limit.toLocaleString('en-IN')} messages/month
                 </Paragraph>
                 {current ? (
-                  <Button block disabled>Your plan</Button>
+                  <Button block disabled>{t('yourPlan')}</Button>
                 ) : (
                   <Button block type="primary" onClick={() =>
                     message.info('Online payments are coming soon — contact the Wapix team to upgrade manually.')}>

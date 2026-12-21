@@ -5,7 +5,7 @@ import type { Database } from '../../db/database.js';
 import { HttpError } from '../../lib/errors.js';
 import { asyncRoute, requireJwtOrApiKey } from '../../middleware/auth.js';
 import { normalizePhone } from '../messages/messages.routes.js';
-import { PairingCodeError, type SessionManager } from './session-manager.js';
+import { PairingCodeError, RestartSessionError, type SessionManager } from './session-manager.js';
 
 const pairingCodeSchema = z.object({
   phone: z.string().min(7).max(24).transform((v, ctx) => {
@@ -49,6 +49,19 @@ export function sessionRoutes(config: Config, db: Database, sessions: SessionMan
       res.json(result);
     } catch (err) {
       if (err instanceof PairingCodeError) throw new HttpError(err.status, err.message);
+      throw err;
+    }
+  }));
+
+  // Restart/Reconnect from database-stored auth — no QR/pairing code when
+  // the device is still linked in WhatsApp (e.g. after a server restart).
+  router.post('/restart', asyncRoute(async (req, res) => {
+    const tenant = await db.get('SELECT disabled FROM tenants WHERE id = ?', req.tenantId);
+    if (tenant?.disabled) throw new HttpError(403, 'This account is disabled. Contact support.');
+    try {
+      res.json(await sessions.restart(req.tenantId!));
+    } catch (err) {
+      if (err instanceof RestartSessionError) throw new HttpError(err.status, err.message);
       throw err;
     }
   }));

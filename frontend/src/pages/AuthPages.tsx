@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { Logo } from '../components/common';
+import { LanguageSelector, useLang } from '../i18n';
 
 const { Title, Paragraph } = Typography;
 
@@ -25,6 +26,9 @@ function AuthShell({ title, children }: { title: string; children: React.ReactNo
     }}>
       <Card style={{ width: '100%', maxWidth: 420 }}
         styles={{ body: { padding: '28px clamp(20px, 6vw, 32px)' } }}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
+          <LanguageSelector compact />
+        </div>
         <div style={{ textAlign: 'center', marginBottom: 8 }}><Logo height={44} /></div>
         <Title level={3} style={{
           textAlign: 'center', marginTop: 0, marginBottom: 24,
@@ -37,6 +41,7 @@ function AuthShell({ title, children }: { title: string; children: React.ReactNo
 }
 
 export function LoginPage() {
+  const { t } = useLang();
   const { login, user, loading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -48,9 +53,9 @@ export function LoginPage() {
   }
 
   return (
-    <AuthShell title="Welcome back">
+    <AuthShell title={t('welcomeBack')}>
       {expired && !error && <Alert type="warning" showIcon
-        message="Your session expired. Please login again."
+        message={t('sessionExpired')}
         style={{ marginBottom: 16 }} />}
       {error && <Alert type="error" message={error} showIcon
         style={{ marginBottom: 16, overflowWrap: 'anywhere' }} />}
@@ -66,28 +71,29 @@ export function LoginPage() {
             ? from : fallback);
         } catch (err: any) { setError(err.message); } finally { setBusy(false); }
       }}>
-        <Form.Item name="email" label="Email"
-          rules={[{ required: true, type: 'email', message: 'Enter a valid email' }]}>
+        <Form.Item name="email" label={t('email')}
+          rules={[{ required: true, type: 'email', message: t('validEmail') }]}>
           <Input size="large" style={INPUT_STYLE} inputMode="email"
             autoComplete="email" autoCapitalize="none" spellCheck={false}
             placeholder="you@business.com" />
         </Form.Item>
-        <Form.Item name="password" label="Password" rules={[{ required: true, message: 'Enter your password' }]}>
+        <Form.Item name="password" label={t('password')} rules={[{ required: true, message: t('enterPassword') }]}>
           <Input.Password size="large" style={INPUT_STYLE}
-            autoComplete="current-password" placeholder="Your password" />
+            autoComplete="current-password" placeholder={t('yourPassword')} />
         </Form.Item>
         <Button type="primary" htmlType="submit" block size="large"
-          style={SUBMIT_STYLE} loading={busy}>Login</Button>
+          style={SUBMIT_STYLE} loading={busy}>{t('login')}</Button>
       </Form>
       <Paragraph style={{ textAlign: 'center', marginTop: 16, marginBottom: 0 }}>
-        New to Wapix?{' '}
-        <Link to="/register" style={SWITCH_LINK_STYLE}>Create free account</Link>
+        {t('newToWapix')}{' '}
+        <Link to="/register" style={SWITCH_LINK_STYLE}>{t('createFreeAccount')}</Link>
       </Paragraph>
     </AuthShell>
   );
 }
 
 export function RegisterPage() {
+  const { t } = useLang();
   const { register, user, loading } = useAuth();
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
@@ -97,7 +103,7 @@ export function RegisterPage() {
   }
 
   return (
-    <AuthShell title="Create your free account">
+    <AuthShell title={t('createFreeAccount')}>
       {error && <Alert type="error" message={error} showIcon
         style={{ marginBottom: 16, overflowWrap: 'anywhere' }} />}
       <Form layout="vertical" onFinish={async (values) => {
@@ -107,28 +113,28 @@ export function RegisterPage() {
           navigate(user.role === 'admin' ? '/admin' : '/app/connect');
         } catch (err: any) { setError(err.message); } finally { setBusy(false); }
       }}>
-        <Form.Item name="businessName" label="Business name"
-          rules={[{ required: true, message: 'Enter your business name' }]}>
+        <Form.Item name="businessName" label={t('businessName')}
+          rules={[{ required: true, message: t('enterBusiness') }]}>
           <Input size="large" style={INPUT_STYLE} autoComplete="organization"
             placeholder="My Shop" />
         </Form.Item>
-        <Form.Item name="email" label="Email"
-          rules={[{ required: true, type: 'email', message: 'Enter a valid email' }]}>
+        <Form.Item name="email" label={t('email')}
+          rules={[{ required: true, type: 'email', message: t('validEmail') }]}>
           <Input size="large" style={INPUT_STYLE} inputMode="email"
             autoComplete="email" autoCapitalize="none" spellCheck={false}
             placeholder="you@business.com" />
         </Form.Item>
-        <Form.Item name="password" label="Password"
-          rules={[{ required: true, min: 8, message: 'At least 8 characters' }]}>
+        <Form.Item name="password" label={t('password')}
+          rules={[{ required: true, min: 8, message: t('atLeast8') }]}>
           <Input.Password size="large" style={INPUT_STYLE}
-            autoComplete="new-password" placeholder="At least 8 characters" />
+            autoComplete="new-password" placeholder={t('atLeast8')} />
         </Form.Item>
         <Button type="primary" htmlType="submit" block size="large"
-          style={SUBMIT_STYLE} loading={busy}>Create account</Button>
+          style={SUBMIT_STYLE} loading={busy}>{t('createAccount')}</Button>
       </Form>
       <Paragraph style={{ textAlign: 'center', marginTop: 16, marginBottom: 0 }}>
-        Already have an account?{' '}
-        <Link to="/login" style={SWITCH_LINK_STYLE}>Login</Link>
+        {t('alreadyAccount')}{' '}
+        <Link to="/login" style={SWITCH_LINK_STYLE}>{t('login')}</Link>
       </Paragraph>
     </AuthShell>
   );

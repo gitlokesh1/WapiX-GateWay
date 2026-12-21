@@ -1,4 +1,7 @@
 import { ConfigProvider, Result, Button, Spin } from 'antd';
+import enUS from 'antd/locale/en_US';
+import zhCN from 'antd/locale/zh_CN';
+import { LanguageProvider, useLang } from './i18n';
 import React, { Suspense, lazy } from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
@@ -21,19 +24,22 @@ const adm = () => import('./pages/admin/AdminPages');
 const AdminOverviewPage = lazy(() => adm().then((m) => ({ default: m.AdminOverviewPage })));
 const AdminCustomersPage = lazy(() => adm().then((m) => ({ default: m.AdminCustomersPage })));
 const AdminMiddlewarePage = lazy(() => adm().then((m) => ({ default: m.AdminMiddlewarePage })));
+const AdminCustomerHealthPage = lazy(() => adm().then((m) => ({ default: m.AdminCustomerHealthPage })));
 import './index.css';
 
-function NotFound({ to = '/', label = 'Go to Wapix home' }: { to?: string; label?: string }) {
+function NotFound({ to = '/', labelKey = 'goHome' }: { to?: string; labelKey?: string }) {
+  const { t } = useLang();
   return (
-    <Result status="404" title="Page not found"
-      subTitle="This page doesn't exist or may have moved."
-      extra={<Button type="primary"><Link to={to}>{label}</Link></Button>} />
+    <Result status="404" title={t('pageNotFound')}
+      subTitle={t('pageMoved')}
+      extra={<Button type="primary"><Link to={to}>{t(labelKey)}</Link></Button>} />
   );
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <ConfigProvider
+function App() {
+  const { lang } = useLang();
+  return (
+    <ConfigProvider locale={lang === 'zh' ? zhCN : enUS}
       theme={{
         token: {
           colorPrimary: '#5b00e6',
@@ -73,14 +79,15 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               <Route path="messages" element={<MessagesPage />} />
               <Route path="webhook" element={<WebhookPage />} />
               <Route path="plans" element={<PlansPage />} />
-              <Route path="*" element={<NotFound to="/app" label="Go to my dashboard" />} />
+              <Route path="*" element={<NotFound to="/app" labelKey="goDashboard" />} />
             </Route>
 
             <Route path="/admin" element={<ProtectedRoute><AdminLayout /></ProtectedRoute>}>
               <Route index element={<AdminOverviewPage />} />
               <Route path="customers" element={<AdminCustomersPage />} />
               <Route path="middleware" element={<AdminMiddlewarePage />} />
-              <Route path="*" element={<NotFound to="/admin" label="Go to admin panel" />} />
+              <Route path="customer-health" element={<AdminCustomerHealthPage />} />
+              <Route path="*" element={<NotFound to="/admin" labelKey="goAdmin" />} />
             </Route>
 
             <Route path="*" element={<NotFound />} />
@@ -89,5 +96,13 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         </AuthProvider>
       </BrowserRouter>
     </ConfigProvider>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <LanguageProvider>
+      <App />
+    </LanguageProvider>
   </React.StrictMode>,
 );

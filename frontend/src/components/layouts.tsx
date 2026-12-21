@@ -1,18 +1,20 @@
 import {
-  ApiOutlined, ControlOutlined, DashboardOutlined, KeyOutlined, LogoutOutlined, MenuOutlined,
+  ApiOutlined, ControlOutlined, DashboardOutlined, EllipsisOutlined, HeartOutlined, KeyOutlined, LogoutOutlined, MenuOutlined,
   MessageOutlined, QrcodeOutlined, SendOutlined, SettingOutlined, ShopOutlined,
   TeamOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
-import { Button, Layout, Menu, Result, Typography } from 'antd';
+import { Button, Dropdown, Layout, Menu, Result, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { Logo } from './common';
+import { LanguageSelector, useLang } from '../i18n';
 
 const { Header, Sider, Content } = Layout;
 
 function Shell({ admin, children }: { admin?: boolean; children: React.ReactNode }) {
   const { user, logout } = useAuth();
+  const { t } = useLang();
   const location = useLocation();
   const navigate = useNavigate();
   // Below the `lg` breakpoint the sider is a hidden overlay drawer; the
@@ -34,22 +36,22 @@ function Shell({ admin, children }: { admin?: boolean; children: React.ReactNode
   }, [isMobile, collapsed]);
 
   const customerItems = [
-    { key: '/app', icon: <DashboardOutlined />, label: <Link to="/app">Overview</Link> },
-    { key: '/app/connect', icon: <QrcodeOutlined />, label: <Link to="/app/connect">Connect WhatsApp</Link> },
-    { key: '/app/api-keys', icon: <KeyOutlined />, label: <Link to="/app/api-keys">API Keys</Link> },
-    { key: '/app/send', icon: <SendOutlined />, label: <Link to="/app/send">Send Message</Link> },
-    { key: '/app/messages', icon: <MessageOutlined />, label: <Link to="/app/messages">Messages</Link> },
-    { key: '/app/webhook', icon: <ApiOutlined />, label: <Link to="/app/webhook">Webhook</Link> },
-    { key: '/app/plans', icon: <ShopOutlined />, label: <Link to="/app/plans">Plans</Link> },
+    { key: '/app', icon: <DashboardOutlined />, label: <Link to="/app">{t('overview')}</Link> },
+    { key: '/app/connect', icon: <QrcodeOutlined />, label: <Link to="/app/connect">{t('connectWhatsApp')}</Link> },
+    { key: '/app/api-keys', icon: <KeyOutlined />, label: <Link to="/app/api-keys">{t('apiKeys')}</Link> },
+    { key: '/app/send', icon: <SendOutlined />, label: <Link to="/app/send">{t('sendMessage')}</Link> },
+    { key: '/app/messages', icon: <MessageOutlined />, label: <Link to="/app/messages">{t('messages')}</Link> },
+    { key: '/app/webhook', icon: <ApiOutlined />, label: <Link to="/app/webhook">{t('webhook')}</Link> },
+    { key: '/app/plans', icon: <ShopOutlined />, label: <Link to="/app/plans">{t('plans')}</Link> },
     ...(user?.role === 'admin'
       ? [{ key: '/admin', icon: <SettingOutlined />, label: <Link to="/admin">WapiX Admin</Link> }]
       : []),
   ];
   const adminItems = [
-    { key: '/admin', icon: <DashboardOutlined />, label: <Link to="/admin">Overview</Link> },
-    { key: '/admin/customers', icon: <TeamOutlined />, label: <Link to="/admin/customers">Customers</Link> },
-    { key: '/admin/middleware', icon: <ControlOutlined />, label: <Link to="/admin/middleware">Middleware Control</Link> },
-    { key: '/app', icon: <ThunderboltOutlined />, label: <Link to="/app">Customer Dashboard</Link> },
+    { key: '/admin', icon: <DashboardOutlined />, label: <Link to="/admin">{t('overview')}</Link> },
+    { key: '/admin/customers', icon: <TeamOutlined />, label: <Link to="/admin/customers">{t('customers')}</Link> },
+    { key: '/admin/middleware', icon: <ControlOutlined />, label: <Link to="/admin/middleware">{t('middlewareControl')}</Link> },
+    { key: '/app', icon: <ThunderboltOutlined />, label: <Link to="/app">{t('customerDashboard')}</Link> },
   ];
   const items = admin ? adminItems : customerItems;
   const selected = items
@@ -111,12 +113,32 @@ function Shell({ admin, children }: { admin?: boolean; children: React.ReactNode
               <Logo height={26} />
             </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <LanguageSelector compact />
+            {admin && (
+              <Dropdown trigger={['click']} placement="bottomRight"
+                getPopupContainer={() => document.body}
+                menu={{ items: [
+                  { key: 'customer-health', icon: <HeartOutlined />, label: t('customerHealth'),
+                    style: { minHeight: 44, display: 'flex', alignItems: 'center' },
+                    onClick: () => navigate('/admin/customer-health') },
+                  { key: 'customers', icon: <TeamOutlined />, label: t('customers'),
+                    style: { minHeight: 44, display: 'flex', alignItems: 'center' },
+                    onClick: () => navigate('/admin/customers') },
+                  { key: 'middleware', icon: <ControlOutlined />, label: t('middlewareControl'),
+                    style: { minHeight: 44, display: 'flex', alignItems: 'center' },
+                    onClick: () => navigate('/admin/middleware') },
+                ] }}>
+                <Button type="text" aria-label="Admin menu"
+                  icon={<EllipsisOutlined style={{ fontSize: 24 }} />}
+                  style={{ minWidth: 44, minHeight: 44 }} />
+              </Dropdown>
+            )}
             <Typography.Text type="secondary" className="wapix-header-email" title={user?.email}>
               {user?.email}
             </Typography.Text>
-            <Button icon={<LogoutOutlined />} onClick={() => { logout(); navigate('/'); }}>
-              Logout
+            <Button icon={<LogoutOutlined />} style={{ minHeight: 44 }} onClick={() => { logout(); navigate('/'); }}>
+              {t('logout')}
             </Button>
           </div>
         </Header>
@@ -134,13 +156,14 @@ export function DashboardLayout() {
 
 export function AdminLayout() {
   const { user, loading } = useAuth();
+  const { t } = useLang();
   if (loading) return null;
   if (!user) return <Navigate to="/login" replace />;
   if (user.role !== 'admin') {
     return (
-      <Result status="403" title="Admin access only"
-        subTitle="This panel is for the WapiX team. Your account does not have the admin role."
-        extra={<Button type="primary"><Link to="/app">Go to my dashboard</Link></Button>} />
+      <Result status="403" title={t('adminOnly')}
+        subTitle={t('adminOnlySub')}
+        extra={<Button type="primary"><Link to="/app">{t('goDashboard')}</Link></Button>} />
     );
   }
   return <Shell admin><Outlet /></Shell>;

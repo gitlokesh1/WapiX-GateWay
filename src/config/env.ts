@@ -16,9 +16,13 @@ const schema = z.object({
   TRUST_PROXY: z.enum(['true', 'false']).default('false'),
   // Comma-separated emails promoted to admin role on register/login.
   ADMIN_EMAILS: z.string().default(''),
+  // Encrypts stored WhatsApp session credentials (AES-256-GCM) in the DB.
+  // Strongly recommended in production; falls back to a JWT_SECRET-derived
+  // key. Rotating it invalidates stored sessions (users pair again).
+  SESSION_ENCRYPTION_KEY: z.string().optional(),
 });
 
-export type Config = z.infer<typeof schema> & { databasePath: string; databaseUrl?: string; corsOrigins: string[]; adminEmails: string[] };
+export type Config = z.infer<typeof schema> & { databasePath: string; databaseUrl?: string; corsOrigins: string[]; adminEmails: string[]; sessionEncryptionKey: string; sessionKeyIsFallback: boolean };
 
 export function loadConfig(overrides: Partial<Record<string, string>> = {}): Config {
   const parsed = schema.parse({ ...process.env, ...overrides });
@@ -38,5 +42,7 @@ export function loadConfig(overrides: Partial<Record<string, string>> = {}): Con
     adminEmails,
     databasePath: parsed.DATABASE_PATH ?? path.join(parsed.DATA_DIR, 'gateway.db'),
     databaseUrl: parsed.DATABASE_URL?.trim() ? parsed.DATABASE_URL.trim() : undefined,
+    sessionEncryptionKey: parsed.SESSION_ENCRYPTION_KEY?.trim() || parsed.JWT_SECRET,
+    sessionKeyIsFallback: !parsed.SESSION_ENCRYPTION_KEY?.trim(),
   };
 }

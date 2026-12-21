@@ -4,9 +4,10 @@
 # Data persistence (mirrors the older WapiX project):
 # - Users/tenants/API keys/messages live in Render PostgreSQL (DATABASE_URL
 #   below), OUTSIDE the web service, so accounts survive restart/redeploy.
-# - WhatsApp session files live on the service disk (DATA_DIR) and are LOST
-#   on restart/redeploy/spin-down. The user simply logs in again and
-#   reconnects via QR / pairing code — the account itself is not reset.
+# - WhatsApp auth state is stored AES-256-GCM encrypted in PostgreSQL
+#   (whatsapp_auth table), so linked sessions SURVIVE restart/redeploy and
+#   auto-reconnect on boot without QR/pairing code. DATA_DIR only holds
+#   middleware state files now.
 # - WARNING: Render free PostgreSQL expires after 30 days. Before that,
 #   upgrade the database to a paid plan or migrate to a new database,
 #   otherwise the data is deleted.
@@ -44,8 +45,12 @@ services:
         fromDatabase:
           name: wapix-gateway-db
           property: connectionString
-      # Only WhatsApp session files live here now (lost on restart ->
-      # reconnect via QR/pairing code; account data is in Postgres).
+      # Encrypts stored WhatsApp session credentials in the database.
+      # WARNING: rotating/changing this key makes stored sessions
+      # undecryptable — every customer would have to pair again.
+      - key: SESSION_ENCRYPTION_KEY
+        generateValue: true
+      # Middleware state files only; WhatsApp auth lives encrypted in Postgres.
       - key: DATA_DIR
         value: ./data
       - key: TRUST_PROXY

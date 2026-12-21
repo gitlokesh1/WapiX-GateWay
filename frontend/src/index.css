@@ -122,3 +122,17 @@ pre { overflow-x: auto; max-width: 100%; }
     scroll-behavior: auto !important;
   }
 }
+
+/* Landing header: one clean row on mobile (logo + language + login + CTA) */
+@media (max-width: 575.98px) {
+  .wapix-landing-header { padding-inline: 10px !important; }
+  .wapix-landing-header .ant-btn { padding-inline: 8px; font-size: 14px; white-space: nowrap; }
+  .wapix-landing-header .ant-select { width: 106px !important; }
+  .wapix-landing-header .wapix-logo-text, .wapix-header .wapix-logo-text { display: none; }
+  .wapix-landing-header .wapix-logo-svg, .wapix-header .wapix-logo-svg { width: 56px !important; height: auto; }
+  .wapix-header { padding-inline: 10px !important; }
+  .wapix-header .ant-select { width: 106px !important; }
+  .wapix-landing-header .ant-select-selection-item, .wapix-header .ant-select-selection-item { font-size: 14px !important; }
+  .wapix-header .ant-btn { padding-inline: 8px; }
+  .wapix-landing-actions { flex-shrink: 0; }
+}
