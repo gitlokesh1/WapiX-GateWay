@@ -438,6 +438,19 @@ const DICT: Record<string, [string, string, string]> = {
   customLimitDefaultHint: ['Empty = plan default', 'Khali = plan default', '留空 = 套餐默认值'],
   customLimitsSaved: ['{name} custom limits saved', '{name} ki custom limit save ho gayi', '{name} 的定制额度已保存'],
   saveCustomLimits: ['Save limits', 'Limit save karo', '保存额度'],
+  openNav: ['Open navigation menu', 'Navigation menu kholo', '打开导航菜单'],
+  closeNav: ['Close navigation menu', 'Navigation menu band karo', '关闭导航菜单'],
+  footerNav: ['Footer', 'Footer', '页脚'],
+  tooLong: ['Too long — shorten it and try again.', 'Bahut lamba hai — chhota karke phir try karo.', '太长了 — 请缩短后重试。'],
+  errApiKeyLimit: ['You already have the maximum active API keys. Revoke an old key first, then create a new one.', 'Aapke paas pehle se maximum active API keys hain. Pehle ek purani key band karo, phir nayi banao.', '您的有效 API 密钥已达上限。请先撤销一个旧密钥，再创建新的。'],
+  errNoLiveSession: ['This customer WhatsApp session is not live right now, so pause/resume is not possible. It must be connected first.', 'Is customer ka WhatsApp session abhi live nahi hai, isliye pause/resume nahi ho sakta. Pehle connected hona chahiye.', '该客户的 WhatsApp 会话当前未在线，无法暂停/恢复。必须先连接。'],
+  errWebhookUrl: ['This webhook URL is not allowed. Use a public https:// URL (not localhost, a private/internal address, or a URL with a username/password).', 'Ye webhook URL allowed nahi hai. Public https:// URL use karo (localhost, private/internal address, ya username/password wala URL nahi).', '此 Webhook URL 不被允许。请使用公开的 https:// URL（不能是 localhost、私有/内部地址，或带用户名/密码的 URL）。'],
+  errMwOrder: ['Limits are in the wrong order: per-minute ≤ per-hour ≤ per-day, and min delay ≤ max delay. Fix and save again.', 'Limit ka order galat hai: per-minute ≤ per-hour ≤ per-day, aur min delay ≤ max delay. Theek karke phir save karo.', '限制顺序不正确：每分钟 ≤ 每小时 ≤ 每天，且最小延迟 ≤ 最大延迟。请修正后重新保存。'],
+  errCustomLimits: ['Custom limits must be positive whole numbers (message limit up to 1,00,00,000; sessions up to 10,000), or empty for the plan default.', 'Custom limit positive poora number hona chahiye (message limit 1,00,00,000 tak; session 10,000 tak), ya plan default ke liye khali chhodo.', '定制额度必须是正整数（消息额度最高 10,000,000；会话最高 10,000），或留空使用套餐默认值。'],
+  errNumberRegistered: ['This number is already registered on this session. Wait for it to connect, or logout first and then request a pairing code.', 'Ye number is session par pehle se registered hai. Connect hone ka wait karo, ya pehle logout karke phir pairing code lo.', '此号码已在此会话上注册。请等待连接，或先退出再获取配对码。'],
+  mwRequired: ['Max messages per minute/hour/day cannot be empty. Fill them in and save again.', 'Max message per minute/hour/day khali nahi ho sakta. Bhar karke phir save karo.', '每分钟/每小时/每天最多消息不能为空。请填写后重新保存。'],
+  mwResetConfirm: ['Reset middleware settings to default?', 'Middleware settings default par wapas karein?', '将中间件设置恢复为默认吗？'],
+  mwResetConfirmBody: ['Your custom limits, delays and feature switches will be replaced by the default settings.', 'Aapki custom limit, delay aur feature switch default settings se badal jayenge.', '您的自定义限制、延迟和功能开关将被默认设置替换。'],
   openCustomerHealth: ['Open Customer Health', 'Customer Health kholo', '打开客户健康'],
 };
 
@@ -453,6 +466,12 @@ export function localizeError(raw: string | undefined | null, lang: Lang = getLa
   const m = (raw ?? '').toLowerCase();
   const pick = (k: string) => tr(lang, k);
   if (!m) return pick('errGeneric');
+  if (/already registered on this session|already registered.*pairing/.test(m)) return pick('errNumberRegistered');
+  if (/active api keys|maximum.*api keys/.test(m)) return pick('errApiKeyLimit');
+  if (/abhi live nahi|not live right now|no live session/.test(m)) return pick('errNoLiveSession');
+  if (/webhook (url|host)|invalid webhook|unsafe webhook/.test(m)) return pick('errWebhookUrl');
+  if (/cannot be less than|cannot be greater than/.test(m)) return pick('errMwOrder');
+  if (/custommessagelimit|custommaxsessions/.test(m)) return pick('errCustomLimits');
   if (/session limit|too many sessions|max.*sessions|sessions.*limit/.test(m)) return pick('errSessionLimit');
   if (/external ?id/.test(m) && /already|duplicate|exists|unique|in use/.test(m)) return pick('errDuplicateExternalId');
   if (/session not found|no such session/.test(m)) return pick('errSessionNotFound');

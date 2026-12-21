@@ -5,7 +5,8 @@ export type SendFn = (
   tenantId: string, sessionId: string, to: string, text: string,
 ) => Promise<string | null>;
 
-const PERMANENT = /not connected|invalid.*(jid|number|recipient)|not on whatsapp|does not exist/i;
+const PERMANENT = /invalid.*(jid|number|recipient)|not on whatsapp|does not exist/i;
+const NOT_CONNECTED = /not connected/i;
 const BLOCKED = /timelock|rate.?limit|too many|paused|blocked by|reachout/i;
 
 /**
@@ -17,20 +18,47 @@ const BLOCKED = /timelock|rate.?limit|too many|paused|blocked by|reachout/i;
  */
 export class MessageQueue {
   private chains = new Map<string, Promise<void>>(); // keyed by session id
+  private active = new Set<string>(); // message ids queued/processing here
   private stopped = false;
   constructor(private db: Database, private sendFn: SendFn) {}
 
   enqueue(messageId: string, tenantId: string, sessionId: string, to: string, text: string) {
+    // Same message enqueued twice (e.g. boot recovery racing a live
+    // enqueue) must never send twice.
+    if (this.active.has(messageId)) return this.chains.get(sessionId) ?? Promise.resolve();
+    this.active.add(messageId);
     const prev = this.chains.get(sessionId) ?? Promise.resolve();
     const next: Promise<void> = prev
       .then(() => this.process(messageId, tenantId, sessionId, to, text))
       .catch(() => undefined)
       .finally(() => {
+        this.active.delete(messageId);
         // Avoid unbounded growth: drop the chain once it is the tail and done.
         if (this.chains.get(sessionId) === next) this.chains.delete(sessionId);
       });
     this.chains.set(sessionId, next);
     return next;
+  }
+
+  /**
+   * Boot recovery: messages left 'queued' by a previous process (deploy /
+   * restart while the anti-ban pace held them back) would otherwise sit
+   * queued forever — nothing re-enqueued them. 'sending' rows are NOT
+   * recovered: the previous process may have delivered them before
+   * crashing, and a duplicate WhatsApp message is worse than a stuck
+   * status the customer can see. Returns how many were re-enqueued.
+   */
+  async recoverQueued(limit = 1000): Promise<number> {
+    const rows = await this.db.all(
+      `SELECT id, tenant_id, session_id, recipient, text FROM messages
+       WHERE status = 'queued' AND session_id IS NOT NULL
+       ORDER BY created_at, id LIMIT ?`,
+      limit,
+    ).catch(() => []);
+    for (const row of rows) {
+      this.enqueue(row.id, row.tenant_id, row.session_id, row.recipient, row.text);
+    }
+    return rows.length;
   }
 
   /** Stop accepting retries and wait (bounded) for in-flight sends. */
@@ -50,6 +78,15 @@ export class MessageQueue {
 
   private async process(messageId: string, tenantId: string, sessionId: string, to: string, text: string) {
     for (let attempt = 1; attempt <= 3; attempt++) {
+      // A tenant disabled after enqueue must not get queued sends
+      // delivered (the route check only covers new sends).
+      const tenant = await this.db
+        .get('SELECT disabled FROM tenants WHERE id = ?', tenantId).catch(() => null);
+      if (tenant?.disabled) {
+        await this.update(messageId, tenantId, 'status=?, error=?, updated_at=?',
+          'failed', 'Account is disabled', nowIso());
+        return;
+      }
       await this.update(messageId, tenantId, "status='sending', attempts=?, updated_at=?", attempt, nowIso());
       try {
         const providerId = await this.sendFn(tenantId, sessionId, to, text);
@@ -60,12 +97,16 @@ export class MessageQueue {
         const message = String(err?.message ?? 'send failed').slice(0, 500);
         const blocked = BLOCKED.test(message);
         const permanent = PERMANENT.test(message);
+        // Not-connected is transient across restarts/reconnects (boot
+        // recovery re-enqueues before the socket finishes opening), so
+        // it retries with a longer backoff instead of failing at once.
+        const notConnected = NOT_CONNECTED.test(message);
         if (this.stopped || attempt === 3 || blocked || permanent) {
           await this.update(messageId, tenantId, 'status=?, error=?, updated_at=?',
             blocked ? 'blocked' : 'failed', message, nowIso());
           return;
         }
-        await new Promise((r) => setTimeout(r, attempt * 2000));
+        await new Promise((r) => setTimeout(r, attempt * (notConnected ? 5000 : 2000)));
       }
     }
   }

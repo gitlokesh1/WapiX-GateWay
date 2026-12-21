@@ -161,8 +161,15 @@ createdAt, updatedAt }` (list is default-first).
   admin pause/resume exists per session and per tenant (all live sessions).
   Middleware code/defaults are untouched — only supported `wrapSocket`
   config is supplied, as before.
-- **Disabled tenants** cannot create/connect/pair/restart/send (`403`);
-  list/get/status/delete still work.
+- **Disabled tenants** cannot create/connect/pair/restart/send, create API
+  keys or set a webhook (`403`); list/get/status/delete/disconnect still
+  work. Disabling also disconnects live sessions (no logout), queued sends
+  for the tenant fail instead of delivering, and webhook deliveries stop.
+- **Plan downgrade below the session count:** excess live sessions
+  (beyond default + oldest up to the limit) are disconnected by the admin
+  plan/custom-limit change, and excess sessions cannot connect or send
+  (`403`) until the plan allows them again or sessions are deleted.
+  Stored credentials are kept.
 
 Platform example (one session per end user):
 
@@ -339,7 +346,7 @@ GET   /api/admin/middleware            # settings + defaults + preset summaries
 PUT   /api/admin/middleware            # full settings (strict validation)
 PATCH /api/admin/middleware            # partial settings
 POST  /api/admin/middleware/reset      # back to defaults
-GET   /api/admin/middleware/health     # per-customer health; top-level = default session, sessions[] = each session
+GET   /api/admin/middleware/health?limit=200&offset=0  # per-customer health + pagination; top-level = default session, sessions[] = each session
 POST  /api/admin/middleware/tenants/:id/pause   # pause ALL live sessions of tenant (409 if none live)
 POST  /api/admin/middleware/tenants/:id/resume
 POST  /api/admin/middleware/sessions/:sessionId/pause   # pause one session
@@ -349,6 +356,9 @@ PATCH /api/admin/middleware/tenants/:id/preset  { "preset": "conservative" | nul
 
 Non-admins get `403`. A disabled tenant cannot send messages or connect a
 WhatsApp session (`403`), but can still log in and view the dashboard.
+Disabling disconnects its live sessions (response `disconnectedSessions`);
+plan/custom-limit changes that drop the session limit below the current
+count disconnect the excess sessions the same way.
 
 ### Middleware Control (admin panel)
 

@@ -133,7 +133,7 @@ export default function LandingPage() {
         <Space size={2} wrap={false} className="wapix-landing-actions">
           <LanguageSelector compact />
           {user ? (
-            <Button type="primary" size="large" style={TAP} onClick={() => navigate('/app')}>
+            <Button type="primary" size="large" style={TAP} onClick={() => navigate(user.role === 'admin' ? '/admin' : '/app')}>
               {t('openDashboard')}
             </Button>
           ) : (
@@ -174,8 +174,8 @@ export default function LandingPage() {
             display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center',
           }}>
             <Button type="primary" size="large" style={{ ...TAP, minWidth: 190 }}
-              onClick={() => navigate('/register')}>
-              {t('createFreeAccount')}
+              onClick={() => navigate(user ? (user.role === 'admin' ? '/admin' : '/app') : '/register')}>
+              {user ? t('openDashboard') : t('createFreeAccount')}
             </Button>
             <Button size="large" href="#pricing" style={{ ...TAP, minWidth: 130 }}>
               {t('seePricing')}
@@ -320,8 +320,8 @@ export default function LandingPage() {
           <div style={{ textAlign: 'center', marginTop: 40 }}>
             <Title level={3}>{t('readyConnect')}</Title>
             <Button type="primary" size="large" style={{ ...TAP, maxWidth: '100%' }}
-              onClick={() => navigate('/register')}>
-              {t('createFreeAccount')}
+              onClick={() => navigate(user ? (user.role === 'admin' ? '/admin' : '/app') : '/register')}>
+              {user ? t('openDashboard') : t('createFreeAccount')}
             </Button>
           </div>
         </section>
@@ -329,7 +329,7 @@ export default function LandingPage() {
 
       <Footer style={{ textAlign: 'center', background: '#fafafa', padding: '32px 24px' }}>
         <Logo height={28} />
-        <nav className="wapix-footer-links" aria-label="Footer">
+        <nav className="wapix-footer-links" aria-label={t('footerNav')}>
           <Link to="/docs">{t('apiDocs')}</Link>
           <Link to="/terms">{t('termsTitle')}</Link>
           <Link to="/privacy">{t('privacyTitle')}</Link>

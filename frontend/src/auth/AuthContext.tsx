@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { api, TOKEN_KEY, type Tenant, type User } from '../api/client';
+import { api, ApiError, TOKEN_KEY, type Tenant, type User } from '../api/client';
 
 interface AuthState {
   user: User | null;
@@ -24,10 +24,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const me = await api.me();
       setUser(me.user);
       setTenant(me.tenant);
-    } catch {
-      localStorage.removeItem(TOKEN_KEY);
-      setUser(null);
-      setTenant(null);
+    } catch (err) {
+      // Only an auth rejection ends the session. A transient failure
+      // (backend waking up, network blip) must not destroy a valid token
+      // or kick a logged-in user out mid-flow (e.g. after webhook save).
+      if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
+        localStorage.removeItem(TOKEN_KEY);
+        // /api/auth/me is exempt from the client's 401 redirect, so flag
+        // the expiry here — otherwise an expired token on first load
+        // lands on /login with no explanation.
+        sessionStorage.setItem('wapix_expired', '1');
+        if (window.location.pathname.startsWith('/app') || window.location.pathname.startsWith('/admin')) {
+          sessionStorage.setItem('wapix_from', window.location.pathname + window.location.search);
+        }
+        setUser(null);
+        setTenant(null);
+      }
     }
   }, []);
 
@@ -53,6 +65,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     localStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem('wapix_expired');
+    sessionStorage.removeItem('wapix_from');
     setUser(null);
     setTenant(null);
   }, []);

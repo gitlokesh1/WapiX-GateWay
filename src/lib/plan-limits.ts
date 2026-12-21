@@ -37,17 +37,20 @@ export async function getEffectiveLimits(
   );
   if (!row) return null;
   const isCustom = Boolean(row.is_custom);
+  // Admin API only accepts positive integers, but a hand-edited/corrupt
+  // row must not produce negative limits in usage or weird gate maths.
+  const clamp = (v: unknown) => Math.max(0, Math.floor(Number(v) || 0));
   const customMessageLimit = row.custom_message_limit ?? null;
   const customMaxSessions = row.custom_max_sessions ?? null;
   return {
     planId: row.plan_id,
     isCustom,
-    messageLimit: isCustom && customMessageLimit !== null
-      ? customMessageLimit : row.monthly_message_limit,
-    maxSessions: isCustom && customMaxSessions !== null
-      ? customMaxSessions : row.max_sessions,
-    planMessageLimit: row.monthly_message_limit,
-    planMaxSessions: row.max_sessions,
+    messageLimit: clamp(isCustom && customMessageLimit !== null
+      ? customMessageLimit : row.monthly_message_limit),
+    maxSessions: clamp(isCustom && customMaxSessions !== null
+      ? customMaxSessions : row.max_sessions),
+    planMessageLimit: clamp(row.monthly_message_limit),
+    planMaxSessions: clamp(row.max_sessions),
     customMessageLimit,
     customMaxSessions,
   };

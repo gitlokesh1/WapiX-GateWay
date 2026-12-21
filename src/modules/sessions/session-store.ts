@@ -43,7 +43,8 @@ export async function getSessionRowByExternalId(
 ): Promise<SessionRow | null> {
   return (await db.get(
     `SELECT ${SESSION_ROW_COLUMNS} FROM sessions
-     WHERE tenant_id = ? AND external_id = ?`,
+     WHERE tenant_id = ? AND external_id = ?
+     ORDER BY is_default DESC, created_at, id LIMIT 1`,
     tenantId, externalId,
   )) ?? null;
 }
@@ -53,7 +54,8 @@ export async function getDefaultSessionRow(
 ): Promise<SessionRow | null> {
   return (await db.get(
     `SELECT ${SESSION_ROW_COLUMNS} FROM sessions
-     WHERE tenant_id = ? AND is_default = 1`,
+     WHERE tenant_id = ? AND is_default = 1
+     ORDER BY created_at, id LIMIT 1`,
     tenantId,
   )) ?? null;
 }

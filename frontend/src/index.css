@@ -461,3 +461,21 @@ pre { overflow-x: auto; max-width: 100%; }
 
 /* Session card QR/pairing tabs: comfortable tap targets */
 .wapix-session-tabs .ant-tabs-tab { min-height: 44px; padding-block: 10px; }
+
+/* Tap targets: sidebar items and FAQ headers are primary navigation —
+   44px tall on every pointer type, not only coarse pointers. */
+.ant-menu-inline .ant-menu-item { min-height: 44px; line-height: 44px; }
+.ant-collapse-header { min-height: 44px; align-items: center; }
+.wapix-quickstart a { display: inline-flex; align-items: center; min-height: 44px; }
+
+@media (pointer: coarse) {
+  .ant-pagination-item, .ant-pagination-prev, .ant-pagination-next {
+    min-width: 44px; height: 44px; line-height: 44px;
+  }
+  /* Switch/checkbox visuals stay compact; the hit area grows to ~44px. */
+  .ant-switch, .ant-checkbox-wrapper { position: relative; }
+  .ant-switch::after, .ant-checkbox-wrapper::after {
+    content: ''; position: absolute; inset: -11px -6px;
+  }
+  .ant-tabs-tab { min-height: 44px; }
+}

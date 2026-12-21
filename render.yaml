@@ -58,7 +58,11 @@ services:
       - key: LOG_LEVEL
         value: info
       - key: CORS_ORIGIN
-        value: https://wapix-frontend.onrender.com,http://localhost:5173
+        value: https://wapix-frontend.onrender.com
+      # Comma-separated emails promoted to admin on register/login.
+      # Set this in the Render dashboard (sync: false keeps it out of git).
+      - key: ADMIN_EMAILS
+        sync: false
   # Landing page + customer dashboard + admin panel (static site, free)
   - type: web
     name: wapix-frontend
@@ -77,3 +81,17 @@ services:
       - type: rewrite
         source: /*
         destination: /index.html
+    headers:
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Referrer-Policy
+        value: no-referrer
+      - path: /*
+        name: Permissions-Policy
+        value: camera=(), microphone=(), geolocation=()
+      # Hashed build assets never change under the same name.
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable

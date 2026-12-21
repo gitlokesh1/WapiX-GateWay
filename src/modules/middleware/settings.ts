@@ -2,7 +2,7 @@ import { z } from 'zod';
 // Ready-made middleware only: we read its preset definitions and pass
 // supported config into wrapSocket(). Middleware code/defaults are untouched.
 import { PRESETS } from 'baileys-antiban';
-import type { Database } from '../../db/database.js';
+import type { Database, DbHandle } from '../../db/database.js';
 import { nowIso } from '../../lib/crypto.js';
 
 export const PRESET_NAMES = ['conservative', 'moderate', 'aggressive', 'high-volume'] as const;
@@ -126,7 +126,7 @@ export function normalizeMiddlewareSettings(value: unknown): MiddlewareSettings 
 
 const SETTINGS_KEY = 'middleware';
 
-export async function loadMiddlewareSettings(db: Database): Promise<MiddlewareSettings> {
+export async function loadMiddlewareSettings(db: Database | DbHandle): Promise<MiddlewareSettings> {
   const row = await db.get('SELECT value FROM settings WHERE key = ?', SETTINGS_KEY).catch(() => null);
   if (!row?.value) return { ...DEFAULT_MIDDLEWARE_SETTINGS };
   try {
@@ -137,7 +137,7 @@ export async function loadMiddlewareSettings(db: Database): Promise<MiddlewareSe
 }
 
 export async function saveMiddlewareSettings(
-  db: Database, settings: MiddlewareSettings,
+  db: Database | DbHandle, settings: MiddlewareSettings,
 ): Promise<MiddlewareSettings> {
   const valid = middlewareSettingsSchema.parse(settings);
   await db.run(

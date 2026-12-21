@@ -106,7 +106,7 @@ function Shell({ admin, children }: { admin?: boolean; children: React.ReactNode
               className="wapix-nav-toggle"
               type="text"
               icon={<MenuOutlined />}
-              aria-label={collapsed ? 'Open navigation menu' : 'Close navigation menu'}
+              aria-label={collapsed ? t('openNav') : t('closeNav')}
               aria-expanded={!collapsed}
               onClick={() => setCollapsed((c) => !c)}
               style={{ minWidth: 44, minHeight: 44 }}
@@ -146,7 +146,7 @@ export function AdminLayout() {
     return (
       <Result status="403" title={t('adminOnly')}
         subTitle={t('adminOnlySub')}
-        extra={<Button type="primary"><Link to="/app">{t('goDashboard')}</Link></Button>} />
+        extra={<Link to="/app"><Button type="primary" style={{ minHeight: 44 }}>{t('goDashboard')}</Button></Link>} />
     );
   }
   return <Shell admin><Outlet /></Shell>;

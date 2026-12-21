@@ -16,9 +16,7 @@ function LegalShell({ titleKey, children }: { titleKey: string; children: ReactN
         height: 'auto', minHeight: 64, lineHeight: 'normal',
         borderBottom: '1px solid #f0f0f0', position: 'sticky', top: 0, zIndex: 10,
       }}>
-        <Link to="/" aria-label={t('backHome')} style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44 }}>
-          <Logo height={34} />
-        </Link>
+        <Logo height={34} />
         <LanguageSelector compact />
       </Header>
       <Content>
@@ -37,13 +35,13 @@ function LegalShell({ titleKey, children }: { titleKey: string; children: ReactN
       </Content>
       <Footer style={{ textAlign: 'center', background: '#fafafa', padding: '32px 24px' }}>
         <Logo height={28} />
-        <nav className="wapix-footer-links" aria-label="Footer">
+        <nav className="wapix-footer-links" aria-label={t('footerNav')}>
           <Link to="/docs">{t('apiDocs')}</Link>
           <Link to="/terms">{t('termsTitle')}</Link>
           <Link to="/privacy">{t('privacyTitle')}</Link>
           <Link to="/refund">{t('refundTitle')}</Link>
         </nav>
-        <p style={{ color: '#595959', margin: '8px 0 0' }}>Developed by 88 Task Limited</p>
+        <p style={{ color: '#595959', margin: '8px 0 0' }}>{t('developedBy')}</p>
       </Footer>
     </Layout>
   );

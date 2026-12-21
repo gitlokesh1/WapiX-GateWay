@@ -38,7 +38,11 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
        AND status IN ('queued','sending','sent')`, monthStartIso(),
     )).c;
     const messagesTotal = (await db.get('SELECT COUNT(*) AS c FROM messages')).c;
-    const activeSessions = (await db.get("SELECT COUNT(*) AS c FROM sessions WHERE status = 'open'")).c;
+    // Live sockets are the truth; stored 'open' can be stale after a crash
+    // (the tenants list already reports live counts the same way).
+    const activeSessions = sessions
+      ? sessions.liveOpenTotal()
+      : (await db.get("SELECT COUNT(*) AS c FROM sessions WHERE status = 'open'")).c;
     const tenantsByPlan = await db.all(
       'SELECT plan_id AS plan, COUNT(*) AS count FROM tenants GROUP BY plan_id ORDER BY plan_id',
     );
@@ -56,8 +60,8 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
     }).strict().safeParse(req.query);
     if (!parsed.success) throw new HttpError(400, 'Invalid pagination/search');
     const { limit, offset, search } = parsed.data;
-    const like = search ? `%${search.replace(/[%_]/g, '')}%` : null;
-    const where = like ? 'WHERE (t.name LIKE ? OR u.email LIKE ?)' : '';
+    const like = search ? `%${search.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
+    const where = like ? "WHERE (t.name LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\')" : '';
     const params: any[] = like ? [like, like] : [];
     const total = (await db.get(
       `SELECT COUNT(*) AS c FROM tenants t JOIN users u ON u.id = t.user_id ${where}`, ...params,
@@ -106,7 +110,12 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
     if (!plan) throw new HttpError(400, 'Unknown plan');
     const result: any = await db.run('UPDATE tenants SET plan_id = ? WHERE id = ?', parsed.data.plan, req.params.id);
     if (!result.changes) throw new HttpError(404, 'Tenant not found');
-    res.json({ ok: true, tenantId: req.params.id, plan: parsed.data.plan });
+    // Downgrade below the session count: excess live numbers come down
+    // now (credentials kept), not whenever they happen to reconnect.
+    const disconnectedSessions = sessions
+      ? await sessions.disconnectExcessSessions(req.params.id).catch(() => 0)
+      : 0;
+    res.json({ ok: true, tenantId: req.params.id, plan: parsed.data.plan, disconnectedSessions });
   }));
 
   router.patch('/tenants/:id/disabled', asyncRoute(async (req, res) => {
@@ -116,7 +125,16 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
       'UPDATE tenants SET disabled = ? WHERE id = ?', parsed.data.disabled ? 1 : 0, req.params.id,
     );
     if (!result.changes) throw new HttpError(404, 'Tenant not found');
-    res.json({ ok: true, tenantId: req.params.id, disabled: parsed.data.disabled });
+    // Disabling must stop live WhatsApp sessions too, not just block new
+    // connects/sends: an open socket kept receiving (webhooks) and its
+    // queued messages kept delivering. No logout — re-enable + restart
+    // restores the same linked numbers.
+    const disconnectedSessions = parsed.data.disabled && sessions
+      ? await sessions.disconnectAllForTenant(req.params.id).catch(() => 0)
+      : 0;
+    res.json({
+      ok: true, tenantId: req.params.id, disabled: parsed.data.disabled, disconnectedSessions,
+    });
   }));
 
   // Custom-plan per-tenant limit overrides. Only take effect while the
@@ -152,10 +170,14 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
       'SELECT custom_message_limit, custom_max_sessions FROM tenants WHERE id = ?',
       req.params.id,
     );
+    const disconnectedSessions = sessions
+      ? await sessions.disconnectExcessSessions(req.params.id).catch(() => 0)
+      : 0;
     res.json({
       ok: true, tenantId: req.params.id,
       customMessageLimit: row.custom_message_limit ?? null,
       customMaxSessions: row.custom_max_sessions ?? null,
+      disconnectedSessions,
     });
   }));
 
@@ -194,8 +216,20 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
       const issue = parsed.error.issues[0];
       throw new HttpError(400, `Invalid middleware setting: ${issue.path.join('.')} ${issue.message}`);
     }
-    const merged = { ...(await loadMiddlewareSettings(db)), ...parsed.data };
-    res.json({ ok: true, settings: await saveSettings(merged), appliesOn: 'next-reconnect' });
+    // Merge inside a serialized transaction: concurrent PATCHes used to
+    // load-merge-save over each other and silently drop one update.
+    const settings = await db.transaction(async (tx) => {
+      await tx.lockKey('middleware-settings');
+      const merged = { ...(await loadMiddlewareSettings(tx)), ...parsed.data };
+      const valid = middlewareSettingsSchema.safeParse(merged);
+      if (!valid.success) {
+        const issue = valid.error.issues[0];
+        throw new HttpError(400, `Invalid middleware setting: ${issue.path.join('.')} ${issue.message}`);
+      }
+      return saveMiddlewareSettings(tx, valid.data);
+    });
+    sessions?.invalidateMiddlewareSettings();
+    res.json({ ok: true, settings, appliesOn: 'next-reconnect' });
   }));
 
   router.post('/middleware/reset', asyncRoute(async (_req, res) => {
@@ -206,7 +240,14 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
     });
   }));
 
-  router.get('/middleware/health', asyncRoute(async (_req, res) => {
+  router.get('/middleware/health', asyncRoute(async (req, res) => {
+    const parsed = z.object({
+      limit: z.coerce.number().int().min(1).max(200).default(200),
+      offset: z.coerce.number().int().min(0).max(100_000).default(0),
+    }).strict().safeParse(req.query);
+    if (!parsed.success) throw new HttpError(400, 'Invalid pagination');
+    const { limit, offset } = parsed.data;
+    const total = (await db.get('SELECT COUNT(*) AS c FROM tenants')).c;
     const tenants = await db.all(
       `SELECT t.id, t.name, t.plan_id AS plan, t.middleware_preset,
               u.email AS owner_email,
@@ -215,7 +256,8 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
        JOIN users u ON u.id = t.user_id
        -- Compat fields describe the DEFAULT session.
        LEFT JOIN sessions s ON s.tenant_id = t.id AND s.is_default = 1
-       ORDER BY t.created_at DESC LIMIT 200`,
+       ORDER BY t.created_at DESC LIMIT ? OFFSET ?`,
+      limit, offset,
     );
     const sessionRows = tenants.length
       ? await db.all(
@@ -240,6 +282,7 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
       messagesBlocked: null, appliedConfig: null,
     });
     res.json({
+      pagination: { limit, offset, total },
       customers: tenants.map((t: any) => ({
         tenantId: t.id,
         name: t.name,

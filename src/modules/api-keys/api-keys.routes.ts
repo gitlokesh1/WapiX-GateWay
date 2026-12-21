@@ -15,6 +15,8 @@ export function apiKeyRoutes(config: Config, db: Database) {
   router.post('/', asyncRoute(async (req, res) => {
     const parsed = z.object({ name: z.string().trim().min(1).max(80).default('Default') }).strict().safeParse(req.body ?? {});
     if (!parsed.success) throw new HttpError(400, 'Invalid input');
+    const tenant = await db.get('SELECT disabled FROM tenants WHERE id = ?', req.tenantId);
+    if (tenant?.disabled) throw new HttpError(403, 'This account is disabled. Contact support.');
     const { key, prefix } = generateApiKey();
     const id = newId();
     await db.transaction(async (tx) => {

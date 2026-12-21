@@ -1,4 +1,4 @@
-import { ConfigProvider, Result, Button, Spin } from 'antd';
+import { App as AntApp, ConfigProvider, Result, Button, Spin } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
 import { LanguageProvider, useLang } from './i18n';
@@ -38,7 +38,7 @@ function NotFound({ to = '/', labelKey = 'goHome' }: { to?: string; labelKey?: s
   return (
     <Result status="404" title={t('pageNotFound')}
       subTitle={t('pageMoved')}
-      extra={<Button type="primary"><Link to={to}>{t(labelKey)}</Link></Button>} />
+      extra={<Link to={to}><Button type="primary" style={{ minHeight: 44 }}>{t(labelKey)}</Button></Link>} />
   );
 }
 
@@ -111,6 +111,7 @@ function App() {
         },
       }}
     >
+      <AntApp component={false}>
       <BrowserRouter>
         <AuthProvider>
           <Suspense fallback={<div style={{ padding: 64, textAlign: 'center' }}><Spin size="large" /></div>}>
@@ -147,6 +148,7 @@ function App() {
           </Suspense>
         </AuthProvider>
       </BrowserRouter>
+      </AntApp>
     </ConfigProvider>
   );
 }

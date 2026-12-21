@@ -1,4 +1,4 @@
-import { message } from 'antd';
+import { App } from 'antd';
 import {
   useMemo, useRef, useState, type KeyboardEvent, type ReactNode,
 } from 'react';
@@ -57,7 +57,8 @@ print(response.json())`,
 const RESPONSE_JSON = `{
   "ok": true,
   "messageId": "msg_123456789",
-  "status": "queued"
+  "status": "queued",
+  "sessionId": "ses_123456789"
 }`;
 
 const TABS: { id: CodeTab; label: string }[] = [
@@ -147,6 +148,7 @@ function HighlightedCode({ code }: { code: string }) {
 }
 
 export default function CodeWindow() {
+  const { message } = App.useApp();
   const { t } = useLang();
   const [activeTab, setActiveTab] = useState<CodeTab>('curl');
   const [responseOpen, setResponseOpen] = useState(false);

@@ -58,6 +58,8 @@ export function tenantRoutes(config: Config, db: Database) {
       secret: z.string().min(16).max(256).optional(),
     }).strict().safeParse(req.body);
     if (!parsed.success) throw new HttpError(400, 'Invalid webhook URL');
+    const tenant = await db.get('SELECT disabled FROM tenants WHERE id = ?', req.tenantId);
+    if (tenant?.disabled) throw new HttpError(403, 'This account is disabled. Contact support.');
     const check = await checkWebhookUrlResolved(parsed.data.url, config.NODE_ENV);
     if (!check.ok) throw new HttpError(400, check.reason);
     const secret = parsed.data.secret ?? crypto.randomBytes(32).toString('hex');

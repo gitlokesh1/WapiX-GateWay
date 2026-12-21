@@ -91,6 +91,11 @@ export interface DbAuthState {
 
 export class AuthStateStore {
   private key: Buffer;
+  // Live write adapters per tenant:session. clear() invalidates the
+  // current adapter so writes queued before a logout/delete cannot
+  // resurrect credentials after they were deleted; load() registers a
+  // fresh adapter for the next pairing.
+  private adapters = new Map<string, symbol>();
   constructor(private db: Database, encryptionSecret: string) {
     this.key = deriveSessionKey(encryptionSecret);
   }
@@ -123,10 +128,13 @@ export class AuthStateStore {
   }
 
   private async readRow(tenantId: string, sessionId: string, keyId: string): Promise<any | null> {
+    // DB errors propagate: treating them as "no stored session" made
+    // load() invent fresh creds that then overwrote the registered ones
+    // on the next saveCreds. Only undecryptable rows read as absent.
     const row = await this.db.get(
       'SELECT value FROM whatsapp_auth WHERE tenant_id = ? AND session_id = ? AND key_id = ?',
       tenantId, sessionId, keyId,
-    ).catch(() => null);
+    );
     if (!row?.value) return null;
     try {
       const { plaintext, legacy } = this.decryptStored(tenantId, sessionId, keyId, row.value);
@@ -144,8 +152,8 @@ export class AuthStateStore {
     return `INSERT INTO whatsapp_auth (tenant_id, session_id, key_id, value, updated_at)
             VALUES (?,?,?,?,?)
             ON CONFLICT(session_id, key_id) DO UPDATE
-              SET tenant_id = excluded.tenant_id,
-                  value = excluded.value, updated_at = excluded.updated_at`;
+              SET value = excluded.value, updated_at = excluded.updated_at
+              WHERE whatsapp_auth.tenant_id = excluded.tenant_id`;
   }
 
   /**
@@ -168,7 +176,7 @@ export class AuthStateStore {
       `SELECT session_id, value FROM whatsapp_auth
        WHERE tenant_id = ? AND key_id = ? AND session_id IN (${placeholders})`,
       tenantId, CREDS_KEY, ...sessionIds,
-    ).catch(() => []);
+    );
     for (const row of rows) {
       try {
         const { plaintext, legacy } = this.decryptStored(tenantId, row.session_id, CREDS_KEY, row.value);
@@ -187,6 +195,15 @@ export class AuthStateStore {
    * Without (legacy callers): all of the tenant's rows, as before.
    */
   async clear(tenantId: string, sessionId?: string): Promise<void> {
+    // Invalidate first: queued writes from the current adapter must not
+    // land after the delete below and resurrect cleared credentials.
+    if (sessionId) {
+      this.adapters.delete(`${tenantId}:${sessionId}`);
+    } else {
+      for (const key of [...this.adapters.keys()]) {
+        if (key.startsWith(`${tenantId}:`)) this.adapters.delete(key);
+      }
+    }
     if (sessionId) {
       await this.db.run(
         'DELETE FROM whatsapp_auth WHERE tenant_id = ? AND session_id = ?', tenantId, sessionId,
@@ -246,6 +263,9 @@ export class AuthStateStore {
    */
   async load(tenantId: string, sessionId?: string, legacyAuthDir?: string): Promise<DbAuthState> {
     const sid = sessionId ?? (await ensureDefaultSessionRow(this.db, tenantId)).id;
+    const adapter = Symbol('auth-adapter');
+    this.adapters.set(`${tenantId}:${sid}`, adapter);
+    const isActive = () => this.adapters.get(`${tenantId}:${sid}`) === adapter;
     let creds = await this.readRow(tenantId, sid, CREDS_KEY);
     if (!creds && legacyAuthDir) {
       const imported = await this.importFileAuth(tenantId, sid, legacyAuthDir).catch(() => false);
@@ -263,6 +283,7 @@ export class AuthStateStore {
     };
 
     const writeRow = (keyId: string, value: any) => enqueue(async () => {
+      if (!isActive()) return; // cleared/replaced since this write queued
       const stored = encryptValue(
         this.key, tenantId, keyId, JSON.stringify(value, BufferJSON.replacer), sid,
       );
@@ -281,7 +302,7 @@ export class AuthStateStore {
           `SELECT key_id, value FROM whatsapp_auth
            WHERE tenant_id = ? AND session_id = ? AND key_id IN (${placeholders})`,
           tenantId, sid, ...keyIds,
-        ).catch(() => []);
+        );
         for (const row of rows) {
           const id = String(row.key_id).slice(type.length + 1);
           try {
@@ -299,6 +320,7 @@ export class AuthStateStore {
         return data;
       },
       set: async (data: Record<string, Record<string, any>>) => enqueue(async () => {
+        if (!isActive()) return;
         await this.db.transaction(async (tx) => {
           for (const type of Object.keys(data)) {
             for (const id of Object.keys(data[type] ?? {})) {
@@ -320,6 +342,7 @@ export class AuthStateStore {
         });
       }),
       clear: async () => enqueue(async () => {
+        if (!isActive()) return;
         // Match useMultiFileAuthState: clear signal keys, keep creds.
         await this.db.run(
           'DELETE FROM whatsapp_auth WHERE tenant_id = ? AND session_id = ? AND key_id <> ?',
@@ -353,5 +376,5 @@ async function dbAllPrefix(db: Database, tenantId: string, sessionId: string, ty
   return db.all(
     'SELECT key_id FROM whatsapp_auth WHERE tenant_id = ? AND session_id = ? AND key_id LIKE ?',
     tenantId, sessionId, `${type}/%`,
-  ).catch(() => []);
+  );
 }

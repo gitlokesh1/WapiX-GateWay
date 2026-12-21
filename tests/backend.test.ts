@@ -98,6 +98,19 @@ test('webhook SSRF checks', () => {
   assert.equal(checkWebhookUrl('https://[::1]/hook', 'production').ok, false);
   assert.equal(checkWebhookUrl('http://127.0.0.1:9999/hook', 'test').ok, true); // local dev allowed
   assert.equal(checkWebhookUrl('https://user:pass@example.com/hook', 'production').ok, false);
+  // IPv4-mapped / NAT64 / 6to4 embeddings of private targets (URL parsing
+  // normalizes ::ffff:127.0.0.1 to ::ffff:7f00:1, so prefix checks missed it)
+  for (const url of [
+    'https://[::ffff:7f00:1]/hook', 'https://[::ffff:127.0.0.1]/hook',
+    'https://[::ffff:a9fe:a9fe]/hook', 'https://[64:ff9b::a9fe:a9fe]/hook',
+    'https://[2002:7f00:1::]/hook', 'https://192.0.2.1/hook',
+    'https://198.18.0.1/hook', 'https://localhost./hook',
+    'https://[fe80::1]/hook', 'https://[fd00::1]/hook',
+  ]) {
+    assert.equal(checkWebhookUrl(url, 'production').ok, false, url);
+  }
+  assert.equal(checkWebhookUrl('https://[2606:4700:4700::1111]/hook', 'production').ok, true);
+  assert.equal(checkWebhookUrl('https://8.8.8.8/hook', 'production').ok, true);
 });
 
 test('production config rejects weak secret and CORS *', () => {
@@ -300,6 +313,7 @@ test('admin panel: guard, plan change, disabled tenant blocked', async () => {
     assert.equal(res.status, 400);
 
     // Disable customer: send + session connect are blocked with 403.
+    const key = await makeKey(base, customer.token);
     res = await fetch(`${base}/api/admin/tenants/${cust.id}/disabled`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${admin.token}` },
@@ -307,7 +321,13 @@ test('admin panel: guard, plan change, disabled tenant blocked', async () => {
     });
     assert.equal(res.status, 200);
 
-    const key = await makeKey(base, customer.token);
+    // Creating new credentials while disabled is blocked too.
+    res = await fetch(`${base}/api/api-keys`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${customer.token}` },
+      body: JSON.stringify({ name: 'while-disabled' }),
+    });
+    assert.equal(res.status, 403);
     res = await fetch(`${base}/api/send-message`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': key.apiKey },
@@ -852,5 +872,42 @@ test('openapi.json: public 3.1 spec, customer routes only, no admin paths', asyn
       assert.equal(path.startsWith('/api/admin'), false, `admin path leaked into public spec: ${path}`);
     }
     assert.ok(spec.webhooks?.messageReceived?.post, 'incoming webhook documented');
+  } finally { await close(); }
+});
+
+test('hardening: login rate limit cannot be bypassed by rotating x-api-key', async () => {
+  const { base, close } = await boot();
+  try {
+    await register(base, 'victim@test.com');
+    const statuses: number[] = [];
+    for (let i = 0; i < 15; i++) {
+      const res = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        // Rotating a fake API key used to mint a fresh rate-limit bucket
+        // per request, defeating the 10/min credential limiter entirely.
+        headers: { 'content-type': 'application/json', 'x-api-key': `fake-key-${i}` },
+        body: JSON.stringify({ email: 'victim@test.com', password: 'wrong-password' }),
+      });
+      statuses.push(res.status);
+    }
+    assert.ok(statuses.includes(429), `expected a 429, got ${statuses.join(',')}`);
+    assert.equal(statuses[statuses.length - 1], 429);
+  } finally { await close(); }
+});
+
+test('hardening: /auth/me disabled is boolean; invalid api key does not mask valid JWT', async () => {
+  const { base, close, db } = await boot();
+  try {
+    const a = await register(base, 'me@test.com');
+    await db.run('UPDATE tenants SET disabled = 1 WHERE id = ?', a.tenant.id);
+    const me = await fetch(`${base}/api/auth/me`, {
+      headers: { authorization: `Bearer ${a.token}` },
+    }).then((r) => r.json());
+    assert.equal(me.tenant.disabled, true);
+    assert.equal(typeof me.tenant.disabled, 'boolean');
+    const usage = await fetch(`${base}/api/usage`, {
+      headers: { authorization: `Bearer ${a.token}`, 'x-api-key': 'wg_live_stale_invalid' },
+    });
+    assert.equal(usage.status, 200);
   } finally { await close(); }
 });

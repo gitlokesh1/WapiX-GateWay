@@ -239,11 +239,20 @@ async function migrateMultiSession(exec: MigrationExec): Promise<void> {
   if (sessionsOld || authOld) {
     // tenant_id -> default session id, built from whichever side exists.
     const defaultByTenant = new Map<string, string>();
+    // Orphan rows (tenant deleted before FKs existed) must not FK-fail
+    // the whole migration and brick boot; skip them with a loud log.
+    const knownTenants = new Set(
+      (await exec.all('SELECT id FROM tenants')).map((r: any) => r.id),
+    );
 
     if (sessionsOld) {
-      const oldRows = await exec.all(
+      const oldRows = (await exec.all(
         'SELECT tenant_id, status, phone, updated_at, last_connected_at FROM sessions',
-      );
+      )).filter((row: any) => {
+        if (knownTenants.has(row.tenant_id)) return true;
+        console.error('migration: skipping session row for unknown tenant', row.tenant_id);
+        return false;
+      });
       await exec.run(NEW_SESSIONS_TABLE);
       for (const row of oldRows) {
         const id = crypto.randomUUID();
@@ -269,9 +278,13 @@ async function migrateMultiSession(exec: MigrationExec): Promise<void> {
     }
 
     if (authOld) {
-      const authTenants = await exec.all(
+      const authTenants = (await exec.all(
         'SELECT DISTINCT tenant_id FROM whatsapp_auth',
-      );
+      )).filter(({ tenant_id: tenantId }: any) => {
+        if (knownTenants.has(tenantId)) return true;
+        console.error('migration: skipping auth rows for unknown tenant', tenantId);
+        return false;
+      });
       // Tenants with stored credentials but no session row: create their
       // default session so the credentials stay reachable after migration.
       for (const { tenant_id: tenantId } of authTenants) {
@@ -647,10 +660,17 @@ function migrateMultiSessionSync(db: any): void {
 
   if (sessionsOld || authOld) {
     const defaultByTenant = new Map<string, string>();
+    const knownTenants = new Set(
+      db.prepare('SELECT id FROM tenants').all().map((r: any) => r.id),
+    );
     if (sessionsOld) {
       const oldRows = db.prepare(
         'SELECT tenant_id, status, phone, updated_at, last_connected_at FROM sessions',
-      ).all();
+      ).all().filter((row: any) => {
+        if (knownTenants.has(row.tenant_id)) return true;
+        console.error('migration: skipping session row for unknown tenant', row.tenant_id);
+        return false;
+      });
       db.exec(NEW_SESSIONS_TABLE);
       const insert = db.prepare(
         `INSERT INTO sessions_new
@@ -680,7 +700,11 @@ function migrateMultiSessionSync(db: any): void {
     if (authOld) {
       const authTenants = db.prepare(
         'SELECT DISTINCT tenant_id FROM whatsapp_auth',
-      ).all();
+      ).all().filter(({ tenant_id: tenantId }: any) => {
+        if (knownTenants.has(tenantId)) return true;
+        console.error('migration: skipping auth rows for unknown tenant', tenantId);
+        return false;
+      });
       for (const { tenant_id: tenantId } of authTenants) {
         if (defaultByTenant.has(tenantId)) continue;
         const existing = db.prepare(

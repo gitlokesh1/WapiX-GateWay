@@ -75,7 +75,7 @@ export function authRoutes(config: Config, db: Database) {
     const user = await db.get('SELECT id, email, role, created_at FROM users WHERE id = ?', req.userId);
     const tenant = await db.get('SELECT id, name, plan_id, webhook_url, disabled, created_at FROM tenants WHERE id = ? AND user_id = ?', req.tenantId, req.userId);
     if (!user || !tenant) throw new HttpError(404, 'Account not found');
-    res.json({ user, tenant });
+    res.json({ user, tenant: { ...tenant, disabled: Boolean(tenant.disabled) } });
   }));
 
   return router;

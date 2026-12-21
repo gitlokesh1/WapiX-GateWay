@@ -121,7 +121,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       localStorage.removeItem(TOKEN_KEY);
       if (!window.location.pathname.startsWith('/login')) {
         sessionStorage.setItem('wapix_expired', '1');
-        sessionStorage.setItem('wapix_from', window.location.pathname);
+        sessionStorage.setItem('wapix_from', window.location.pathname + window.location.search);
         window.location.href = '/login';
       }
     }

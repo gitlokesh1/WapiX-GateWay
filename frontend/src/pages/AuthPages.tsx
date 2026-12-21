@@ -60,14 +60,16 @@ export function LoginPage() {
       {error && <Alert type="error" message={error} showIcon
         style={{ marginBottom: 16, overflowWrap: 'anywhere' }} />}
       <Form layout="vertical" onFinish={async (values) => {
+        if (busy) return;
         setBusy(true); setError(null);
         try {
-          const user = await login(values.email, values.password);
+          const user = await login(values.email.trim(), values.password);
           sessionStorage.removeItem('wapix_expired');
           const from = (location.state as any)?.from ?? sessionStorage.getItem('wapix_from');
           sessionStorage.removeItem('wapix_from');
           const fallback = user.role === 'admin' ? '/admin' : '/app';
-          navigate(typeof from === 'string' && from.startsWith('/') && !from.startsWith('/login')
+          navigate(typeof from === 'string' && from.startsWith('/')
+            && !from.startsWith('//') && !from.startsWith('/login') && from !== '/'
             ? from : fallback);
         } catch (err: any) { setError(err.message); } finally { setBusy(false); }
       }}>
@@ -79,7 +81,7 @@ export function LoginPage() {
         </Form.Item>
         <Form.Item name="password" label={t('password')} rules={[{ required: true, message: t('enterPassword') }]}>
           <Input.Password size="large" style={INPUT_STYLE}
-            autoComplete="current-password" placeholder={t('yourPassword')} />
+            autoComplete="current-password" maxLength={128} placeholder={t('yourPassword')} />
         </Form.Item>
         <Button type="primary" htmlType="submit" block size="large"
           style={SUBMIT_STYLE} loading={busy}>{t('login')}</Button>
@@ -107,15 +109,18 @@ export function RegisterPage() {
       {error && <Alert type="error" message={error} showIcon
         style={{ marginBottom: 16, overflowWrap: 'anywhere' }} />}
       <Form layout="vertical" onFinish={async (values) => {
+        if (busy) return;
         setBusy(true); setError(null);
         try {
-          const user = await register(values.email, values.password, values.businessName);
+          const user = await register(values.email.trim(), values.password, values.businessName.trim());
+          sessionStorage.removeItem('wapix_expired');
+          sessionStorage.removeItem('wapix_from');
           navigate(user.role === 'admin' ? '/admin' : '/app/connect');
         } catch (err: any) { setError(err.message); } finally { setBusy(false); }
       }}>
         <Form.Item name="businessName" label={t('businessName')}
-          rules={[{ required: true, message: t('enterBusiness') }]}>
-          <Input size="large" style={INPUT_STYLE} autoComplete="organization"
+          rules={[{ required: true, whitespace: true, message: t('enterBusiness') }]}>
+          <Input size="large" style={INPUT_STYLE} autoComplete="organization" maxLength={120}
             placeholder={t('businessPlaceholder')} />
         </Form.Item>
         <Form.Item name="email" label={t('email')}
@@ -127,7 +132,7 @@ export function RegisterPage() {
         <Form.Item name="password" label={t('password')}
           rules={[{ required: true, min: 8, message: t('atLeast8') }]}>
           <Input.Password size="large" style={INPUT_STYLE}
-            autoComplete="new-password" placeholder={t('atLeast8')} />
+            autoComplete="new-password" maxLength={128} placeholder={t('atLeast8')} />
         </Form.Item>
         <Button type="primary" htmlType="submit" block size="large"
           style={SUBMIT_STYLE} loading={busy}>{t('createAccount')}</Button>

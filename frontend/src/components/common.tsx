@@ -2,7 +2,7 @@ import { Spin, Tag } from 'antd';
 import { Link, Navigate, useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { useAuth } from '../auth/AuthContext';
-import { useLang } from '../i18n';
+import { getLang, useLang } from '../i18n';
 
 /**
  * Inline version of public/wapix-logo.svg, tightly cropped to the artwork.
@@ -69,5 +69,13 @@ export function StatusTag({ status }: { status: string }) {
 export function formatDate(value?: string | null): string {
   if (!value) return '—';
   const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
+  if (Number.isNaN(d.getTime())) return value;
+  // Hinglish readers get the Indian English format; Chinese gets zh-CN.
+  return d.toLocaleString(getLang() === 'zh' ? 'zh-CN' : 'en-IN');
+}
+
+/** Plan ids from the API ('free') shown as names ('Free'). */
+export function planLabel(planId?: string | null): string {
+  if (!planId) return '—';
+  return planId.charAt(0).toUpperCase() + planId.slice(1);
 }

@@ -11,8 +11,10 @@ export class WebhookService {
    * Redirects are refused so a public URL cannot bounce us to an internal host.
    */
   async deliver(tenantId: string, event: string, payload: unknown): Promise<void> {
-    const tenant = await this.db.get('SELECT webhook_url, webhook_secret FROM tenants WHERE id = ?', tenantId);
-    if (!tenant?.webhook_url) return;
+    const tenant = await this.db.get(
+      'SELECT webhook_url, webhook_secret, disabled FROM tenants WHERE id = ?', tenantId,
+    );
+    if (!tenant?.webhook_url || tenant.disabled) return;
 
     const deliveryId = newId();
     const record = (status: string, httpStatus: number | null, error: string | null, attempts: number) => {

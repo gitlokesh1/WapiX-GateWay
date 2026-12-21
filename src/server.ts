@@ -2,7 +2,7 @@ import { createApp } from './app.js';
 import { loadConfig } from './config/env.js';
 
 const config = loadConfig();
-const { app, db, sessions, logger, shutdown } = createApp(config);
+const { app, db, sessions, queue, logger, shutdown } = createApp(config);
 
 // Wait for DB schema migration (PostgreSQL in production) before accepting
 // traffic, so the first request never races table creation.
@@ -12,7 +12,11 @@ logger.info(`database ready (${db.dialect})`);
 const server = app.listen(config.PORT, () => {
   logger.info(`WhatsApp gateway listening on port ${config.PORT}`);
   // Best-effort: reconnect tenants whose session was active before restart.
-  sessions.restoreAll().catch((err) => logger.error({ err: err?.message }, 'session restore failed'));
+  sessions.restoreAll()
+    .catch((err) => logger.error({ err: err?.message }, 'session restore failed'))
+    .then(() => queue.recoverQueued())
+    .then((n) => { if (n) logger.info(`re-enqueued ${n} queued message(s) from before restart`); })
+    .catch((err) => logger.error({ err: err?.message }, 'queued message recovery failed'));
 });
 
 let closing = false;

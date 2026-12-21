@@ -673,6 +673,7 @@ test('webhook message.received payload carries session fields', async () => {
       assert.equal(delivered[0].event, 'message.received');
       assert.deepEqual(delivered[0].payload, {
         from: '918888888888@s.whatsapp.net',
+        participant: null,
         messageId: 'IN1',
         text: 'hello there',
         sessionId: row.id,
@@ -731,6 +732,7 @@ test('custom plan: overrides enforced for sessions + messages, admin API, usage/
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), {
       ok: true, tenantId: cust.tenant.id, customMessageLimit: 2, customMaxSessions: 2,
+      disconnectedSessions: 0,
     });
 
     // Usage reports effective limits + overrides.
@@ -873,5 +875,200 @@ test('openapi: multi-session paths, selectors, custom plan, webhook fields; no a
     for (const p of Object.keys(spec.paths)) {
       assert.equal(p.startsWith('/api/admin'), false, p);
     }
+  } finally { await close(); }
+});
+
+test('hardening: plan downgrade disconnects excess sessions and blocks their send/connect', async () => {
+  const { base, close, sockets } = await boot({ adminEmails: 'admin@example.com' });
+  try {
+    const admin = await register(base, 'admin@example.com');
+    const cust = await register(base, 'downgrade@test.com');
+    await fetch(`${base}/api/admin/tenants/${cust.tenant.id}/plan`, {
+      method: 'PATCH', headers: auth(admin.token), body: JSON.stringify({ plan: 'basic' }),
+    });
+    const def = (await fetch(`${base}/api/sessions`, { headers: auth(cust.token) })
+      .then((r) => r.json())).sessions[0];
+    const s2 = (await fetch(`${base}/api/sessions`, {
+      method: 'POST', headers: auth(cust.token), body: JSON.stringify({ externalId: 'user_2' }),
+    }).then((r) => r.json())).session;
+    await connectAndOpen(base, cust.token, def.id, sockets);
+    const sock2 = await connectAndOpen(base, cust.token, s2.id, sockets);
+
+    // Downgrade to free (1 session): excess live session comes down now.
+    const res = await fetch(`${base}/api/admin/tenants/${cust.tenant.id}/plan`, {
+      method: 'PATCH', headers: auth(admin.token), body: JSON.stringify({ plan: 'free' }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).disconnectedSessions, 1);
+    const list = await fetch(`${base}/api/sessions`, { headers: auth(cust.token) }).then((r) => r.json());
+    assert.deepEqual(list.sessions.map((s: any) => s.status), ['open', 'closed']);
+
+    // Excess session cannot send or reconnect while over the limit.
+    let send = await fetch(`${base}/api/send-message`, {
+      method: 'POST', headers: auth(cust.token),
+      body: JSON.stringify({
+        to: '918888888888', text: 'via excess', recipientOptIn: true, sessionId: s2.id,
+      }),
+    });
+    assert.equal(send.status, 403);
+    assert.equal(sock2.sent.length, 0);
+    send = await fetch(`${base}/api/sessions/${s2.id}/connect`, {
+      method: 'POST', headers: auth(cust.token), body: '{}',
+    });
+    assert.equal(send.status, 403, 'excess connect is 403, not 200/500');
+
+    // Default session still sends fine.
+    await sendAndWaitSent(base, cust.token,
+      { to: '918888888888', text: 'via default', recipientOptIn: true });
+  } finally { await close(); }
+});
+
+test('hardening: disabling tenant disconnects live sessions and stops queued sends', async () => {
+  const { base, close, sockets, db } = await boot({ adminEmails: 'admin@example.com' });
+  try {
+    const admin = await register(base, 'admin@example.com');
+    const cust = await register(base, 'disable-live@test.com');
+    const def = (await fetch(`${base}/api/sessions`, { headers: auth(cust.token) })
+      .then((r) => r.json())).sessions[0];
+    const sock = await connectAndOpen(base, cust.token, def.id, sockets);
+    // Slow first send so the second is still queued when disabling.
+    const origSend = sock.sendMessage;
+    sock.sendMessage = async (...args: any[]) => {
+      await new Promise((r) => setTimeout(r, 500));
+      return origSend(...args);
+    };
+    for (const text of ['first', 'second queued']) {
+      const res = await fetch(`${base}/api/send-message`, {
+        method: 'POST', headers: auth(cust.token),
+        body: JSON.stringify({ to: '918888888888', text, recipientOptIn: true }),
+      });
+      assert.equal(res.status, 202);
+    }
+    const res = await fetch(`${base}/api/admin/tenants/${cust.tenant.id}/disabled`, {
+      method: 'PATCH', headers: auth(admin.token), body: JSON.stringify({ disabled: true }),
+    });
+    assert.equal((await res.json()).disconnectedSessions, 1);
+    const list = await fetch(`${base}/api/sessions`, { headers: auth(cust.token) }).then((r) => r.json());
+    assert.equal(list.sessions[0].status, 'closed');
+    // Webhook set while disabled is blocked; delete (cleanup) still works.
+    assert.equal((await fetch(`${base}/api/tenant/webhook`, {
+      method: 'PUT', headers: auth(cust.token),
+      body: JSON.stringify({ url: 'https://example.com/hook' }),
+    })).status, 403);
+    await waitFor(async () => {
+      const rows = await db.all(
+        'SELECT status FROM messages WHERE tenant_id = ? ORDER BY created_at, id', cust.tenant.id,
+      );
+      return rows.length === 2 && rows.every((r: any) => r.status !== 'queued' && r.status !== 'sending')
+        ? rows : null;
+    }, 'queued message settled');
+    assert.deepEqual(sock.sent.map((s: any) => s.content.text), ['first'],
+      'queued message must not deliver after disable');
+  } finally { await close(); }
+});
+
+test('hardening: concurrent cold-start pairing requests yield one code', async () => {
+  const { base, close } = await boot();
+  try {
+    const a = await register(base, 'cold-pair@test.com');
+    const def = (await fetch(`${base}/api/sessions`, { headers: auth(a.token) })
+      .then((r) => r.json())).sessions[0];
+    const post = () => fetch(`${base}/api/sessions/${def.id}/pairing-code`, {
+      method: 'POST', headers: auth(a.token), body: JSON.stringify({ phone: '919999999999' }),
+    });
+    const results = await Promise.all([post(), post(), post()]);
+    const statuses = results.map((r) => r.status).sort();
+    assert.deepEqual(statuses, [200, 429, 429]);
+  } finally { await close(); }
+});
+
+test('hardening: concurrent idempotent sends replay, never 500 or duplicate', async () => {
+  const { base, close, sockets, db } = await boot();
+  try {
+    const a = await register(base, 'idem-race@test.com');
+    const def = (await fetch(`${base}/api/sessions`, { headers: auth(a.token) })
+      .then((r) => r.json())).sessions[0];
+    const sock = await connectAndOpen(base, a.token, def.id, sockets);
+    const send = () => fetch(`${base}/api/send-message`, {
+      method: 'POST',
+      headers: { ...auth(a.token), 'idempotency-key': 'race-key-1' },
+      body: JSON.stringify({ to: '918888888888', text: 'hello', recipientOptIn: true }),
+    });
+    const results = await Promise.all([send(), send(), send(), send(), send()]);
+    const bodies = await Promise.all(results.map((r) => r.json()));
+    assert.ok(results.every((r) => r.status === 200 || r.status === 202),
+      `statuses ${results.map((r) => r.status).join(',')}`);
+    assert.equal(new Set(bodies.map((b: any) => b.messageId)).size, 1);
+    await waitFor(async () => (sock.sent.length >= 1 ? true : null), 'sent once');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(sock.sent.length, 1);
+    const rows = await db.all(
+      'SELECT id FROM messages WHERE tenant_id = ? AND idempotency_key = ?',
+      a.tenant.id, 'race-key-1',
+    );
+    assert.equal(rows.length, 1);
+  } finally { await close(); }
+});
+
+test('hardening: queue recovers queued messages after restart, dedupes enqueue', async () => {
+  const { base, close, sockets, db, queue } = await boot();
+  try {
+    const a = await register(base, 'recover@test.com');
+    const def = (await fetch(`${base}/api/sessions`, { headers: auth(a.token) })
+      .then((r) => r.json())).sessions[0];
+    const sock = await connectAndOpen(base, a.token, def.id, sockets);
+    // Simulate a previous process dying with a message still queued.
+    const now = new Date().toISOString();
+    await db.run(
+      `INSERT INTO messages (id, tenant_id, session_id, recipient, text, status, created_at, updated_at)
+       VALUES ('msg-recover-1', ?, ?, '918888888888', 'from before restart', 'queued', ?, ?)`,
+      a.tenant.id, def.id, now, now,
+    );
+    assert.equal(await queue.recoverQueued(), 1);
+    await queue.recoverQueued(); // dedupe: still one send below
+    await waitFor(async () => {
+      const row = await db.get('SELECT status FROM messages WHERE id = ?', 'msg-recover-1');
+      return row?.status === 'sent' ? row : null;
+    }, 'recovered message sent');
+    assert.equal(sock.sent.length, 1);
+  } finally { await close(); }
+});
+
+test('hardening: auth-state DB errors propagate; clear invalidates queued writes', async () => {
+  const { base, close, db } = await boot();
+  try {
+    const a = await register(base, 'authstate@test.com');
+    const def = (await fetch(`${base}/api/sessions`, { headers: auth(a.token) })
+      .then((r) => r.json())).sessions[0];
+    const store = new AuthStateStore(db as any, 'test-secret-1234567890-abcdefghij');
+    const loaded = await store.load(a.tenant.id, def.id);
+    loaded.state.creds.registered = true;
+    await loaded.saveCreds();
+    await loaded.flush();
+    assert.equal(await store.hasStoredSession(a.tenant.id, def.id), true);
+
+    // A DB outage must not read as "no session" (load would invent fresh
+    // creds and overwrite the registered ones on save).
+    const brokenDb: any = {
+      get: async () => { throw new Error('db down'); },
+      all: async () => { throw new Error('db down'); },
+      run: async () => { throw new Error('db down'); },
+      transaction: async () => { throw new Error('db down'); },
+    };
+    const broken = new AuthStateStore(brokenDb, 'test-secret-1234567890-abcdefghij');
+    await assert.rejects(() => broken.hasStoredSession(a.tenant.id, def.id), /db down/);
+    await assert.rejects(() => broken.load(a.tenant.id, def.id), /db down/);
+
+    // Writes queued before clear() must not resurrect cleared creds.
+    const pending = loaded.saveCreds();
+    await store.clear(a.tenant.id, def.id);
+    await pending;
+    await loaded.flush();
+    assert.equal(await store.hasStoredSession(a.tenant.id, def.id), false);
+    const rows = await db.all(
+      'SELECT key_id FROM whatsapp_auth WHERE tenant_id = ? AND session_id = ?',
+      a.tenant.id, def.id,
+    );
+    assert.equal(rows.length, 0);
   } finally { await close(); }
 });

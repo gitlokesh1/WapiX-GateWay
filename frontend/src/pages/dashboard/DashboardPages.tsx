@@ -1,7 +1,7 @@
 import { CopyOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import {
-  Alert, Button, Card, Checkbox, Col, Empty, Form, Input, Modal, Popconfirm, Progress,
-  Row, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message,
+  Alert, App, Button, Card, Checkbox, Col, Empty, Form, Input, Modal, Popconfirm, Progress,
+  Row, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography,
 } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -9,7 +9,7 @@ import {
   api, type ApiKeyRow, type MessageRow, type Plan, type Usage, type WaSession,
 } from '../../api/client';
 import { useAuth } from '../../auth/AuthContext';
-import { StatusTag, formatDate } from '../../components/common';
+import { StatusTag, formatDate, planLabel } from '../../components/common';
 
 const { Title, Paragraph, Text } = Typography;
 import { localizeError, useLang } from '../../i18n';
@@ -18,11 +18,15 @@ function useLoad<T>(fn: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const seq = useRef(0);
   const reload = useCallback(async () => {
+    const mine = ++seq.current;
     setLoading(true);
-    try { setData(await fn()); setError(null); }
-    catch (err: any) { setError(err.message); }
-    finally { setLoading(false); }
+    try {
+      const res = await fn();
+      if (seq.current === mine) { setData(res); setError(null); }
+    } catch (err: any) { if (seq.current === mine) setError(err.message); }
+    finally { if (seq.current === mine) setLoading(false); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   useEffect(() => { reload(); }, [reload]);
@@ -51,7 +55,7 @@ export function OverviewPage() {
       <Row gutter={[16, 16]}>
         <Col xs={12} lg={6}>
           <Card loading={usage.loading} style={{ height: '100%' }}>
-            <Statistic title={t('currentPlan')} valueStyle={{ overflowWrap: 'anywhere' }} value={usage.data?.plan ?? '—'} />
+            <Statistic title={t('currentPlan')} valueStyle={{ overflowWrap: 'anywhere' }} value={planLabel(usage.data?.plan)} />
             <Link to="/app/plans" style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44 }}>{t('viewPlans')}</Link>
           </Card>
         </Col>
@@ -85,7 +89,7 @@ export function OverviewPage() {
         </Col>
       </Row>
       <Card style={{ marginTop: 16 }} title={t('quickStart')}>
-        <ol style={{ marginBottom: 0, paddingLeft: 20, lineHeight: 2 }}>
+        <ol className="wapix-quickstart" style={{ marginBottom: 0, paddingLeft: 20, lineHeight: 2 }}>
           <li><Link to="/app/connect">{t('qs1')}</Link></li>
           <li><Link to="/app/api-keys">{t('qs2')}</Link></li>
           <li><Link to="/app/send">{t('qs3')}</Link></li>
@@ -102,6 +106,7 @@ function SessionCard({ session, onUpdate, onReload, requestPoll }: {
   onReload: () => Promise<void>;
   requestPoll: (ms: number) => void;
 }) {
+  const { message, modal } = App.useApp();
   const { t } = useLang();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -120,6 +125,7 @@ function SessionCard({ session, onUpdate, onReload, requestPoll }: {
   }, [session.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (key: string, fn: () => Promise<void>) => {
+    if (busy) return;
     setBusy(key); setError(null);
     try { await fn(); } catch (err: any) { setError(err.message); }
     finally { setBusy(null); }
@@ -150,6 +156,7 @@ function SessionCard({ session, onUpdate, onReload, requestPoll }: {
   });
 
   const getPairingCode = async () => {
+    if (busy) return;
     const digits = pairPhone.replace(/\D/g, '');
     if (digits.length < 10 || digits.length > 15 || digits.startsWith('0')) {
       setPairError(t('pairNumberHint'));
@@ -167,14 +174,24 @@ function SessionCard({ session, onUpdate, onReload, requestPoll }: {
 
   const copyPairCode = async () => {
     if (!pairCode) return;
+    const text = pairCode.replace(/-/g, '');
     try {
-      await navigator.clipboard.writeText(pairCode.replace('-', ''));
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(text);
       message.success(t('pairingCopied'));
-    } catch { message.error(t('errCopy')); }
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand?.('copy');
+      ta.remove();
+      if (ok) message.success(t('pairingCopied'));
+      else message.error(t('errCopy'));
+    }
   };
 
   const confirmDelete = () => {
-    Modal.confirm({
+    modal.confirm({
       title: t('deleteSessionTitle'),
       content: t('deleteSessionBody'),
       okText: t('delete'), cancelText: t('cancel'),
@@ -332,6 +349,7 @@ function SessionCard({ session, onUpdate, onReload, requestPoll }: {
 }
 
 export function ConnectPage() {
+  const { message } = App.useApp();
   const { t } = useLang();
   const [sessions, setSessions] = useState<WaSession[]>([]);
   const [usage, setUsage] = useState<{ used: number; limit: number } | null>(null);
@@ -342,14 +360,17 @@ export function ConnectPage() {
   const [addBusy, setAddBusy] = useState(false);
   const [addForm] = Form.useForm();
 
+  const reloading = useRef(false);
   const reload = useCallback(async () => {
+    if (reloading.current) return; // poll ticks must not pile up on a slow backend
+    reloading.current = true;
     try {
       const res = await api.listSessions();
       setSessions(res.sessions ?? []);
       setUsage(res.usage ?? { used: (res.sessions ?? []).length, limit: 0 });
       setError(null);
     } catch (err: any) { setError(err.message); }
-    finally { setLoading(false); }
+    finally { reloading.current = false; setLoading(false); }
   }, []);
 
   useEffect(() => { reload(); }, [reload]);
@@ -373,6 +394,7 @@ export function ConnectPage() {
   const atLimit = usage !== null && usage.limit > 0 && usage.used >= usage.limit;
 
   const submitAdd = async (values: { name?: string; externalId?: string }) => {
+    if (addBusy) return;
     setAddBusy(true);
     try {
       await api.createSession(values.name?.trim() || undefined, values.externalId?.trim() || undefined);
@@ -409,7 +431,7 @@ export function ConnectPage() {
       {atLimit && (
         <Alert type="warning" showIcon style={{ marginBottom: 16 }}
           message={t('sessionLimitReached')}
-          action={<Link to="/app/plans">{t('viewPlansUpgrade')}</Link>} />
+          action={<Link to="/app/plans" style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44 }}>{t('viewPlansUpgrade')}</Link>} />
       )}
       {error && (
         <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
@@ -444,16 +466,17 @@ export function ConnectPage() {
       )}
 
       <Modal open={addOpen} title={t('addSession')} footer={null}
-        onCancel={() => setAddOpen(false)} destroyOnClose
+        onCancel={() => { if (!addBusy) setAddOpen(false); }}
+        closable={!addBusy} maskClosable={!addBusy} destroyOnClose
         style={{ maxWidth: 'calc(100vw - 32px)' }}>
         <Form form={addForm} layout="vertical" onFinish={submitAdd}>
           <Form.Item name="name" label={t('sessionName')} extra={t('sessionNameHelp')}
-            rules={[{ max: 80 }]}>
+            rules={[{ max: 80, message: t('tooLong') }]}>
             <Input placeholder={t('sessionNamePlaceholder')} maxLength={80}
               style={{ minHeight: 44, fontSize: 16 }} />
           </Form.Item>
           <Form.Item name="externalId" label={t('externalIdLabel')} extra={t('externalIdHelp')}
-            rules={[{ max: 128 }]}>
+            rules={[{ max: 128, message: t('tooLong') }]}>
             <Input placeholder={t('externalIdPlaceholder')} maxLength={128}
               style={{ minHeight: 44, fontSize: 16 }} />
           </Form.Item>
@@ -461,7 +484,7 @@ export function ConnectPage() {
             <Button type="primary" htmlType="submit" loading={addBusy} style={{ minHeight: 44 }}>
               {t('createSession')}
             </Button>
-            <Button style={{ minHeight: 44 }} onClick={() => setAddOpen(false)}>{t('cancel')}</Button>
+            <Button style={{ minHeight: 44 }} disabled={addBusy} onClick={() => setAddOpen(false)}>{t('cancel')}</Button>
           </Space>
         </Form>
       </Modal>
@@ -470,13 +493,20 @@ export function ConnectPage() {
 }
 
 export function ApiKeysPage() {
+  const { message, modal } = App.useApp();
   const { t, lang } = useLang();
   const keys = useLoad<{ apiKeys: ApiKeyRow[] }>(() => api.listApiKeys());
   const [name, setName] = useState(() => t('defaultKeyName'));
   const [busy, setBusy] = useState(false);
   const [newKey, setNewKey] = useState<string | null>(null);
+  // Untouched default name follows the selected language.
+  useEffect(() => {
+    setName((n) => (n === 'Default' || n === '默认' ? t('defaultKeyName') : n));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lang]);
 
   const create = async () => {
+    if (busy) return;
     setBusy(true);
     try {
       const res = await api.createApiKey(name.trim() || t('defaultKeyName'));
@@ -493,14 +523,14 @@ export function ApiKeysPage() {
         {t('apiKeyHelp1')} <Text code>x-api-key</Text> {t('apiKeyHelp2')}
       </Paragraph>
       {keys.error && <Alert type="error" showIcon message={keys.error} style={{ marginBottom: 16 }}
-        action={<Button size="small" onClick={keys.reload}>{t('retry')}</Button>} />}
+        action={<Button size="small" style={{ minHeight: 44 }} onClick={keys.reload}>{t('retry')}</Button>} />}
       <Card style={{ marginBottom: 16 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           <Input value={name} onChange={(e) => setName(e.target.value)}
             onPressEnter={create}
             placeholder={t('keyNamePlaceholder')} maxLength={80}
-            style={{ flex: '1 1 220px', maxWidth: 360 }} />
-          <Button type="primary" loading={busy} onClick={create}>{t('createApiKey')}</Button>
+            style={{ flex: '1 1 220px', maxWidth: 360, minHeight: 44, fontSize: 16 }} />
+          <Button type="primary" loading={busy} style={{ minHeight: 44 }} onClick={create}>{t('createApiKey')}</Button>
         </div>
       </Card>
       <Table rowKey="id" loading={keys.loading} dataSource={keys.data?.apiKeys ?? []}
@@ -515,14 +545,16 @@ export function ApiKeysPage() {
           { title: t('colStatus'), dataIndex: 'revoked_at', width: 100,
             render: (v: string | null) => v ? <Tag color="red">{t('tagRevoked')}</Tag> : <Tag color="green">{t('tagActive')}</Tag> },
           { title: t('colAction'), width: 110, render: (_: unknown, row: ApiKeyRow) => row.revoked_at ? null : (
-            <Button danger size="small" icon={<DeleteOutlined />} onClick={() => {
-              Modal.confirm({
+            <Button danger size="small" style={{ minHeight: 44, minWidth: 44 }} icon={<DeleteOutlined />} onClick={() => {
+              modal.confirm({
                 title: t('revokeConfirmTitle'),
                 content: t('revokeConfirmBody'),
-                okText: t('revoke'), cancelText: t('cancel'), okButtonProps: { danger: true },
+                okText: t('revoke'), cancelText: t('cancel'),
+                okButtonProps: { danger: true, style: { minHeight: 44 } },
+                cancelButtonProps: { style: { minHeight: 44 } },
                 onOk: async () => {
-                  try { await api.revokeApiKey(row.id); message.success(t('keyRevoked')); keys.reload(); }
-                  catch (err: any) { message.error(err.message); }
+                  try { await api.revokeApiKey(row.id); message.success(t('keyRevoked')); await keys.reload(); }
+                  catch (err: any) { message.error(err.message); throw err; }
                 },
               });
             }}>{t('revoke')}</Button>
@@ -533,17 +565,23 @@ export function ApiKeysPage() {
         <Alert type="warning" showIcon style={{ marginBottom: 16 }}
           message={t('keyNotShownAgain')} />
         <Space.Compact style={{ width: '100%' }}>
-          <Input readOnly value={newKey ?? ''} onFocus={(e) => e.target.select()} />
-          <Button icon={<CopyOutlined />} onClick={async () => {
+          <Input readOnly value={newKey ?? ''} style={{ minHeight: 44, fontSize: 16 }} onFocus={(e) => e.target.select()} />
+          <Button icon={<CopyOutlined />} style={{ minHeight: 44 }} onClick={async (e) => {
             try {
+              if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
               await navigator.clipboard.writeText(newKey ?? '');
               message.success(t('apiKeyCopied'));
             } catch {
-              message.error(t('errCopy'));
+              const input = (e.currentTarget as HTMLElement)
+                .closest('.ant-space-compact')?.querySelector('input');
+              input?.focus(); input?.select();
+              const ok = document.execCommand?.('copy');
+              if (ok) message.success(t('apiKeyCopied'));
+              else message.error(t('errCopy'));
             }
           }}>{t('copy')}</Button>
         </Space.Compact>
-        <Button type="primary" block style={{ marginTop: 16 }} onClick={() => setNewKey(null)}>
+        <Button type="primary" block style={{ marginTop: 16, minHeight: 44 }} onClick={() => setNewKey(null)}>
           {t('iSavedIt')}
         </Button>
       </Modal>
@@ -603,9 +641,16 @@ export function SendMessagePage() {
       )}
       <Card style={{ maxWidth: 640 }}>
         <Form form={form} layout="vertical" onFinish={async (values) => {
+          if (busy) return;
+          const chosen = list.find((x) => x.id === values.sessionId);
+          if (!chosen || chosen.status !== 'open') {
+            setResult(null); setNotConnected(true); setError(t('notConnectedYet'));
+            sessions.reload();
+            return;
+          }
           setBusy(true); setError(null); setResult(null); setNotConnected(false);
           try {
-            const res = await api.sendMessage(values.to, values.text, values.sessionId);
+            const res = await api.sendMessage(values.to.replace(/\D/g, ''), values.text.trim(), values.sessionId);
             setResult(t('messageQueued', { id: res.messageId }));
           } catch (err: any) {
             if (err.status === 409) {
@@ -626,13 +671,13 @@ export function SendMessagePage() {
           <Form.Item name="to" label={t('phoneWithCode')}
             rules={[
               { required: true, message: t('enterNumberExample') },
-              { pattern: /^\+?[0-9]{7,15}$/, message: t('digitsOnlyExample') },
+              { pattern: /^\+?[1-9][0-9]{9,14}$/, message: t('digitsOnlyExample') },
             ]}>
-            <Input placeholder="919999999999" inputMode="tel" autoComplete="tel" style={{ minHeight: 44 }} />
+            <Input placeholder="919999999999" inputMode="tel" autoComplete="tel" style={{ minHeight: 44, fontSize: 16 }} />
           </Form.Item>
           <Form.Item name="text" label={t('messageLabel')}
-            rules={[{ required: true, message: t('writeMessage') }, { max: 4096 }]}>
-            <Input.TextArea rows={4} placeholder={t('messagePlaceholder')} />
+            rules={[{ required: true, whitespace: true, message: t('writeMessage') }, { max: 4096, message: t('tooLong') }]}>
+            <Input.TextArea rows={4} maxLength={4096} showCount placeholder={t('messagePlaceholder')} />
           </Form.Item>
           <Form.Item name="optIn" valuePropName="checked"
             rules={[{ validator: (_r, v) => v ? Promise.resolve()
@@ -649,6 +694,7 @@ export function SendMessagePage() {
 }
 
 export function MessagesPage() {
+  const { message } = App.useApp();
   const { t, lang } = useLang();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -657,14 +703,17 @@ export function MessagesPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const seq = useRef(0);
   const reload = useCallback(async () => {
+    const mine = ++seq.current;
     setLoading(true);
     try {
       const res = await api.messages(pageSize, (page - 1) * pageSize, status);
+      if (seq.current !== mine) return;
       setData({ messages: res.messages, total: res.pagination.total });
       setError(null);
-    } catch (err: any) { setError(err.message); }
-    finally { setLoading(false); }
+    } catch (err: any) { if (seq.current === mine) setError(err.message); }
+    finally { if (seq.current === mine) setLoading(false); }
   }, [page, pageSize, status]);
 
   useEffect(() => { reload(); }, [reload]);
@@ -673,20 +722,20 @@ export function MessagesPage() {
     <>
       <Title level={3}>{t('messages')}</Title>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
-        action={<Button size="small" onClick={reload}>{t('retry')}</Button>} />}
+        action={<Button size="small" style={{ minHeight: 44 }} onClick={reload}>{t('retry')}</Button>} />}
       <Space style={{ marginBottom: 16 }} wrap>
-        <Select allowClear placeholder={t('allStatuses')} style={{ width: 180 }} value={status}
+        <Select allowClear placeholder={t('allStatuses')} style={{ width: 180, minHeight: 44 }} value={status}
           onChange={(v) => { setStatus(v); setPage(1); }}
           options={['queued', 'sending', 'sent', 'failed', 'blocked']
             .map((s) => ({ value: s, label: t({ queued: 'stQueued', sending: 'stSending', sent: 'stSent', failed: 'stFailed', blocked: 'stBlocked' }[s] ?? s) }))} />
-        <Button icon={<ReloadOutlined />} onClick={reload}>{t('refresh')}</Button>
+        <Button icon={<ReloadOutlined />} style={{ minHeight: 44 }} onClick={reload}>{t('refresh')}</Button>
       </Space>
       <Table rowKey="id" loading={loading} dataSource={data?.messages ?? []} scroll={{ x: 980 }}
         locale={{ emptyText: (
           <Empty description={status
             ? t('noStatusMessages', { status: t({ queued: 'stQueued', sending: 'stSending', sent: 'stSent', failed: 'stFailed', blocked: 'stBlocked' }[status] ?? status) })
             : t('noMessagesYet')}>
-            {!status && <Link to="/app/send"><Button type="primary">{t('sendTest')}</Button></Link>}
+            {!status && <Link to="/app/send"><Button type="primary" style={{ minHeight: 44 }}>{t('sendTest')}</Button></Link>}
           </Empty>
         ) }}
         pagination={{
@@ -748,7 +797,8 @@ export function MessagesPage() {
 }
 
 export function WebhookPage() {
-  const { t, lang } = useLang();
+  const { message } = App.useApp();
+  const { t } = useLang();
   const { tenant, refresh } = useAuth();
   const [busy, setBusy] = useState(false);
   const [savedSecret, setSavedSecret] = useState<string | null>(null);
@@ -774,9 +824,10 @@ export function WebhookPage() {
             : <Text type="secondary">{t('notSet')}</Text>}
         </Paragraph>
         <Form layout="vertical" onFinish={async (values) => {
+          if (busy) return;
           setBusy(true); setError(null); setSavedSecret(null);
           try {
-            const res = await api.saveWebhook(values.url, values.secret || undefined);
+            const res = await api.saveWebhook(values.url.trim(), values.secret?.trim() || undefined);
             setSavedSecret(res.webhookSecret);
             await refresh();
           } catch (err: any) { setError(err.message); }
@@ -787,16 +838,17 @@ export function WebhookPage() {
               { required: true, type: 'url', message: t('validHttpsUrl') },
               { pattern: /^https:\/\//, message: t('errWebhookHttps') },
             ]}>
-            <Input placeholder="https://your-app.example.com/webhook" />
+            <Input placeholder="https://your-app.example.com/webhook" style={{ minHeight: 44, fontSize: 16 }} />
           </Form.Item>
           <Form.Item name="secret" label={t('secretLabel')}>
-            <Input.Password placeholder={t('secretPlaceholder')} />
+            <Input.Password placeholder={t('secretPlaceholder')} style={{ minHeight: 44 }} />
           </Form.Item>
           <Space wrap>
-            <Button type="primary" htmlType="submit" loading={busy}>{t('saveWebhook')}</Button>
+            <Button type="primary" htmlType="submit" loading={busy} style={{ minHeight: 44 }}>{t('saveWebhook')}</Button>
             {tenant?.webhook_url && (
               <Popconfirm title={t('deleteWebhookConfirm')} okText={t('delete')} cancelText={t('cancel')}
                 placement="topRight" overlayStyle={{ maxWidth: 'calc(100vw - 32px)' }}
+                okButtonProps={{ style: { minHeight: 44 } }} cancelButtonProps={{ style: { minHeight: 44 } }}
                 onConfirm={async () => {
                   try {
                     await api.deleteWebhook();
@@ -805,7 +857,7 @@ export function WebhookPage() {
                     await refresh();
                   } catch (err: any) { message.error(err.message); }
                 }}>
-                <Button danger>{t('delete')}</Button>
+                <Button danger style={{ minHeight: 44 }}>{t('delete')}</Button>
               </Popconfirm>
             )}
           </Space>
@@ -816,6 +868,7 @@ export function WebhookPage() {
 }
 
 export function PlansPage() {
+  const { message } = App.useApp();
   const { t } = useLang();
   const plans = useLoad<{ plans: Plan[] }>(() => api.plans());
   const usage = useLoad<Usage>(() => api.usage());
@@ -830,7 +883,7 @@ export function PlansPage() {
       )}
       {usage.data && (
         <Alert type="info" showIcon style={{ marginBottom: 16 }}
-          message={t('onPlan', { plan: usage.data.plan, used: usage.data.usedThisMonth.toLocaleString('en-IN'), limit: usage.data.monthlyLimit.toLocaleString('en-IN') })}
+          message={t('onPlan', { plan: planLabel(usage.data.plan), used: usage.data.usedThisMonth.toLocaleString('en-IN'), limit: usage.data.monthlyLimit.toLocaleString('en-IN') })}
           description={usage.data.sessions
             ? t('sessionsUsage', { used: usage.data.sessions.used, limit: usage.data.sessions.limit })
             : undefined} />

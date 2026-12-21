@@ -123,6 +123,7 @@ export class SessionManager {
   private shuttingDown = false;
   private pairingAttempts = new Map<string, number[]>(); // per session id
   private pairingAttemptsTenant = new Map<string, number[]>(); // per tenant id
+  private pairingInFlight = new Set<string>(); // session ids with a pairing request running
   private settingsCache: { value: MiddlewareSettings; at: number } | null = null;
   private adminPaused = new Set<string>(); // session ids
   private wrapSocketFn: WrapSocketFn;
@@ -141,6 +142,10 @@ export class SessionManager {
     this.authStore = new AuthStateStore(db, config.sessionEncryptionKey);
     if (config.sessionKeyIsFallback && config.NODE_ENV === 'production') {
       console.warn('SESSION_ENCRYPTION_KEY is not set: stored WhatsApp sessions are encrypted with a JWT_SECRET-derived key. Set a dedicated SESSION_ENCRYPTION_KEY.');
+    }
+    if (!config.sessionKeyIsFallback && config.sessionEncryptionKey.length < 32
+      && config.NODE_ENV === 'production') {
+      console.warn('SESSION_ENCRYPTION_KEY is short (<32 chars): stored WhatsApp sessions are only as strong as this secret. Use a long random value (64-char hex or base64 32-byte key).');
     }
   }
 
@@ -192,6 +197,64 @@ export class SessionManager {
       throw new SessionError(400, 'sessionId and externalId refer to different sessions');
     }
     return (byId ?? byExternal)!;
+  }
+
+  /**
+   * Sessions ranked default-first, then oldest: the first maxSessions are
+   * within the plan. After a downgrade below the session count the excess
+   * sessions (rank >= limit) must not connect or send — creation-time
+   * checks alone let already-created excess numbers keep working forever.
+   */
+  async sessionWithinPlanLimit(row: SessionRow): Promise<boolean> {
+    const limits = await getEffectiveLimits(this.db, row.tenant_id);
+    if (!limits) return false;
+    const rows = await listSessionRows(this.db, row.tenant_id);
+    const rank = rows.findIndex((r) => r.id === row.id);
+    return rank >= 0 && rank < limits.maxSessions;
+  }
+
+  async assertSessionWithinPlanLimit(row: SessionRow): Promise<void> {
+    if (!(await this.sessionWithinPlanLimit(row))) {
+      const limits = await getEffectiveLimits(this.db, row.tenant_id);
+      throw new SessionError(
+        403,
+        `Session limit reached: your ${limits?.planId ?? 'current'} plan allows ` +
+        `${limits?.maxSessions ?? 0} WhatsApp session${limits?.maxSessions === 1 ? '' : 's'}. ` +
+        'Upgrade your plan or delete an existing session to use this number.',
+      );
+    }
+  }
+
+  /** Disconnect (no logout) every live session of a tenant. Returns count. */
+  async disconnectAllForTenant(tenantId: string): Promise<number> {
+    const rows = await listSessionRows(this.db, tenantId).catch(() => []);
+    let count = 0;
+    for (const row of rows) {
+      if (this.sessions.has(row.id) || this.starting.has(row.id)) {
+        await this.disconnectSession(row, false).catch(() => undefined);
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  /**
+   * After a plan downgrade / custom-limit cut: disconnect live sessions
+   * beyond the effective limit (default + oldest keep working). Stored
+   * credentials are kept, so upgrading again restores them via restart.
+   */
+  async disconnectExcessSessions(tenantId: string): Promise<number> {
+    const limits = await getEffectiveLimits(this.db, tenantId).catch(() => null);
+    if (!limits) return 0;
+    const rows = await listSessionRows(this.db, tenantId).catch(() => []);
+    let count = 0;
+    for (const row of rows.slice(Math.max(0, limits.maxSessions))) {
+      if (this.sessions.has(row.id) || this.starting.has(row.id)) {
+        await this.disconnectSession(row, false).catch(() => undefined);
+        count += 1;
+      }
+    }
+    return count;
   }
 
   /**
@@ -396,6 +459,11 @@ export class SessionManager {
     }
     return count;
   }
+  liveOpenTotal(): number {
+    let count = 0;
+    for (const live of this.sessions.values()) if (live.status === 'open') count++;
+    return count;
+  }
   hasLiveSessions(tenantId: string): boolean {
     for (const live of this.sessions.values()) {
       if (live.tenantId === tenantId && live.status !== 'closed') return true;
@@ -454,8 +522,12 @@ export class SessionManager {
         409, 'Customer ka WhatsApp session abhi live nahi hai, isliye pause/resume nahi ho sakta.',
       );
     }
-    if (paused) { live.sock.antiban.pause(); this.adminPaused.add(sessionId); }
-    else { live.sock.antiban.resume(); this.adminPaused.delete(sessionId); }
+    try {
+      if (paused) { live.sock.antiban.pause(); this.adminPaused.add(sessionId); }
+      else { live.sock.antiban.resume(); this.adminPaused.delete(sessionId); }
+    } catch {
+      throw new MiddlewareControlError(503, 'Middleware pause/resume failed for this session. Please try again.');
+    }
     return { sessionId, tenantId: live.tenantId, paused };
   }
 
@@ -473,15 +545,18 @@ export class SessionManager {
         409, 'Customer ka WhatsApp session abhi live nahi hai, isliye pause/resume nahi ho sakta.',
       );
     }
+    const done: string[] = [];
     for (const live of liveSessions) {
-      if (paused) { live.sock.antiban.pause(); this.adminPaused.add(live.id); }
-      else { live.sock.antiban.resume(); this.adminPaused.delete(live.id); }
+      try {
+        if (paused) { live.sock.antiban.pause(); this.adminPaused.add(live.id); }
+        else { live.sock.antiban.resume(); this.adminPaused.delete(live.id); }
+        done.push(live.id);
+      } catch { /* best effort per session; report only successes */ }
     }
-    return {
-      tenantId, paused,
-      count: liveSessions.length,
-      sessionIds: liveSessions.map((s) => s.id),
-    };
+    if (!done.length) {
+      throw new MiddlewareControlError(503, 'Middleware pause/resume failed. Please try again.');
+    }
+    return { tenantId, paused, count: done.length, sessionIds: done };
   }
 
   // ---- directories --------------------------------------------------------
@@ -553,6 +628,16 @@ export class SessionManager {
     const current = await getSessionRow(this.db, tenantId, sessionId).catch(() => null);
     if (!current) throw new SessionError(404, 'Session not found');
     row = current;
+    // Gate every start path (connect, pairing, restart, auto-reconnect,
+    // boot restore) on disabled + plan session limit, not just the HTTP
+    // routes: a tenant disabled/downgraded while a socket was down must
+    // not come back via the reconnect timer or restoreAll.
+    const tenant = await this.db
+      .get('SELECT disabled FROM tenants WHERE id = ?', tenantId).catch(() => null);
+    if (tenant?.disabled) {
+      throw new SessionError(403, 'This account is disabled. Contact support.');
+    }
+    await this.assertSessionWithinPlanLimit(row);
     const sessionDir = this.sessionDir(tenantId, sessionId);
     await fs.mkdir(sessionDir, { recursive: true, mode: 0o700 });
     try { await fs.chmod(sessionDir, 0o700); } catch { /* best effort */ }
@@ -565,6 +650,11 @@ export class SessionManager {
     );
     const { state, saveCreds } = auth;
 
+    // The session may have been deleted while auth/settings loaded;
+    // never create a socket (or auth rows) for a row that is gone.
+    if (!(await getSessionRow(this.db, tenantId, sessionId).catch(() => null))) {
+      throw new SessionError(404, 'Session not found');
+    }
     const rawSock = this.makeSocketFn({
       auth: state,
       logger: pino({ level: 'silent' }) as any,
@@ -616,6 +706,11 @@ export class SessionManager {
       }
       if (connection === 'open') {
         session.status = 'open';
+        // Admin pause is per-session intent, not per-socket: a reconnect
+        // creates a fresh unpaused middleware, so re-apply it.
+        if (this.adminPaused.has(sessionId)) {
+          try { sock.antiban?.pause?.(); } catch { /* ignore */ }
+        }
         session.qrDataUrl = undefined;
         session.qrExpiresAt = undefined;
         session.reconnectAttempts = 0;
@@ -669,9 +764,12 @@ export class SessionManager {
     sock.ev.on('messages.upsert', ({ messages }: any) => {
       for (const msg of messages) {
         if (!msg.message || msg.key.fromMe) continue;
+        if (msg.key.remoteJid === 'status@broadcast') continue; // status posts, not chats
         // Do not block message processing on a slow customer webhook.
         void this.webhooks.deliver(tenantId, 'message.received', {
           from: msg.key.remoteJid,
+          // Group messages: `from` is the group JID, participant is the sender.
+          participant: msg.key.participant ?? null,
           messageId: msg.key.id,
           text: msg.message.conversation ?? msg.message.extendedTextMessage?.text ?? null,
           sessionId,
@@ -710,10 +808,32 @@ export class SessionManager {
     if (existing?.status === 'open') {
       throw new PairingCodeError(409, 'WhatsApp is already connected for this session.');
     }
+    // One in-flight pairing request per session: concurrent cold-start
+    // requests all used to pass the rate checks (attempts are only
+    // recorded once a code is actually requested) and each got a code.
+    if (this.pairingInFlight.has(sessionId)) {
+      throw new PairingCodeError(429, 'A pairing code request is already in progress for this session. Please wait.');
+    }
+    this.pairingInFlight.add(sessionId);
+    try {
+      return await this.requestPairingCodeInner(row, phone);
+    } finally {
+      this.pairingInFlight.delete(sessionId);
+    }
+  }
+
+  private async requestPairingCodeInner(row: SessionRow, phone: string)
+    : Promise<{ code: string; phone: string; status: SessionStatus; sessionId: string; id: string }> {
+    const tenantId = row.tenant_id;
+    const sessionId = row.id;
+    const existing = this.sessions.get(sessionId);
+    if (existing?.status === 'open') {
+      throw new PairingCodeError(409, 'WhatsApp is already connected for this session.');
+    }
     const now = Date.now();
     const prune = (map: Map<string, number[]>, key: string) => {
       const attempts = (map.get(key) ?? []).filter((ts) => now - ts < 3_600_000);
-      map.set(key, attempts);
+      map.set(key, attempts); // caller pushes into this array to record
       return attempts;
     };
     const attempts = prune(this.pairingAttempts, sessionId);
@@ -829,6 +949,11 @@ export class SessionManager {
 
   /** Tear down the live socket for a row (no DB row changes). */
   private async teardownLive(row: SessionRow, opts: { logout: boolean }) {
+    // A start may still be in flight (socket not in the map yet):
+    // disconnect/delete must wait for it, otherwise the socket comes up
+    // after teardown and stays live for a deleted/disconnected session.
+    const inFlight = this.starting.get(row.id);
+    if (inFlight) await inFlight.catch(() => undefined);
     const session = this.sessions.get(row.id);
     if (!session) return;
     session.intentionalClose = true; // close handler must not auto-reconnect
@@ -854,6 +979,7 @@ export class SessionManager {
   }
 
   async disconnectSession(row: SessionRow, logout = false) {
+    this.adminPaused.delete(row.id);
     await this.teardownLive(row, { logout });
     this.setStatus(row, 'closed', logout ? null : undefined);
     if (logout) {

@@ -11,3 +11,9 @@ frontend/dist/
 frontend/.env
 *.tsbuildinfo
 *.tsbuildinfo
+.env.*
+!.env.example
+frontend/.env.*
+!frontend/.env.example
+frontend/public/*.webp
+*.log

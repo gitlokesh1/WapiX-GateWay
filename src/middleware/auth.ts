@@ -120,9 +120,15 @@ export function requireApiKey(db: Database) {
 /** Either dashboard JWT or gateway API key; tenant always resolved server-side. */
 export function requireJwtOrApiKey(config: Config, db: Database) {
   return (req: Request, _res: Response, next: NextFunction) => {
-    const check = req.header('x-api-key') ? apiKeyTenant(db, req) : jwtTenant(config, db, req);
+    const check = (async () => {
+      if (req.header('x-api-key') && await apiKeyTenant(db, req)) return true;
+      // A stale/invalid API key must not mask a valid dashboard JWT sent
+      // alongside it (and vice versa the key above wins when it is valid).
+      if (req.header('authorization')) return jwtTenant(config, db, req);
+      return false;
+    })();
     check
-      .then((ok) => (ok ? next() : next(new HttpError(401, req.header('x-api-key') ? 'Invalid API key' : 'Authentication required'))))
+      .then((ok) => (ok ? next() : next(new HttpError(401, req.header('x-api-key') && !req.header('authorization') ? 'Invalid API key' : 'Authentication required'))))
       .catch(next);
   };
 }
@@ -130,32 +136,61 @@ export function requireJwtOrApiKey(config: Config, db: Database) {
 /**
  * In-memory fixed-window rate limit. Buckets expire and are pruned so the
  * map cannot grow unbounded. Use Redis in multi-instance production.
+ *
+ * Two buckets are enforced: a per-IP bucket (ipMaxPerMinute) AND a finer
+ * bucket (per IP+API-key, or per IP+email for credential endpoints).
+ * Keying ONLY by IP+key/email was bypassable: rotating a fake x-api-key
+ * header minted a fresh bucket per request, which also defeated the
+ * login limiter (it appended the key hash too). The IP bucket cannot be
+ * rotated away; the finer bucket keeps one key/email from hogging.
  */
-export function rateLimit(maxPerMinute = 120, opts: { keyBy?: 'ip' | 'ip+email' } = {}) {
+export function rateLimit(
+  maxPerMinute = 120,
+  opts: { keyBy?: 'ip' | 'ip+email'; ipMaxPerMinute?: number } = {},
+) {
+  const ipMax = opts.ipMaxPerMinute ?? maxPerMinute * 5;
   const buckets = new Map<string, { count: number; resetAt: number }>();
   let lastPrune = Date.now();
+  const hit = (id: string, max: number, now: number): number | null => {
+    // Returns Retry-After seconds when over the limit, else null.
+    const bucket = buckets.get(id);
+    if (!bucket || bucket.resetAt < now) {
+      if (buckets.size > 50_000) {
+        // Prune expired first; never clear() live buckets (that would
+        // reset every limit). If still full, skip creating this bucket —
+        // the per-IP bucket (created first) still bounds the caller.
+        for (const [k, v] of buckets) if (v.resetAt < now) buckets.delete(k);
+        if (buckets.size > 50_000 && !id.startsWith('ip:')) return null;
+      }
+      buckets.set(id, { count: 1, resetAt: now + 60_000 });
+      return null;
+    }
+    bucket.count += 1;
+    return bucket.count > max
+      ? Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))
+      : null;
+  };
   return (req: Request, res: Response, next: NextFunction) => {
     const now = Date.now();
     if (now - lastPrune > 60_000) {
       lastPrune = now;
       for (const [k, v] of buckets) if (v.resetAt < now) buckets.delete(k);
     }
-    let id = req.ip ?? 'unknown';
-    const apiKey = req.header('x-api-key');
-    if (apiKey) id += `:${crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 16)}`;
+    const ip = req.ip ?? 'unknown';
+    let fineId: string | null = null;
     if (opts.keyBy === 'ip+email') {
       const email = typeof (req.body as any)?.email === 'string' ? (req.body as any).email.toLowerCase() : '';
-      id += `:${email}`;
+      fineId = `email:${ip}:${email}`;
+    } else {
+      const apiKey = req.header('x-api-key');
+      if (apiKey) {
+        fineId = `key:${ip}:${crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 16)}`;
+      }
     }
-    const bucket = buckets.get(id);
-    if (!bucket || bucket.resetAt < now) {
-      if (buckets.size > 50_000) buckets.clear(); // hard cap against memory abuse
-      buckets.set(id, { count: 1, resetAt: now + 60_000 });
-      return next();
-    }
-    bucket.count += 1;
-    if (bucket.count > maxPerMinute) {
-      res.setHeader('Retry-After', String(Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))));
+    const retryAfter = hit(`ip:${ip}`, ipMax, now)
+      ?? hit(fineId ?? `nokey:${ip}`, maxPerMinute, now);
+    if (retryAfter !== null) {
+      res.setHeader('Retry-After', String(retryAfter));
       return next(new HttpError(429, 'Too many requests, slow down'));
     }
     next();

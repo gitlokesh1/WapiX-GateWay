@@ -82,20 +82,31 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
       .digest('hex');
 
     // Idempotent replay: same key + same payload returns the original message.
-    if (idempotencyKey) {
-      const existing = await db.get(
+    const findExisting = (handle: { get: Database['get'] }) => (idempotencyKey
+      ? handle.get(
         'SELECT id, status, session_id, request_hash FROM messages WHERE tenant_id = ? AND idempotency_key = ?',
         tenantId, idempotencyKey,
-      );
-      if (existing) {
-        if (existing.request_hash !== requestHash) {
-          throw new HttpError(409, 'Idempotency-Key already used with a different payload');
-        }
-        return res.status(200).json({
-          ok: true, messageId: existing.id, status: existing.status,
-          sessionId: existing.session_id ?? session.id, idempotentReplay: true,
-        });
+      )
+      : Promise.resolve(null));
+    const replay = (existing: any) => {
+      if (existing.request_hash !== requestHash) {
+        throw new HttpError(409, 'Idempotency-Key already used with a different payload');
       }
+      return res.status(200).json({
+        ok: true, messageId: existing.id, status: existing.status,
+        sessionId: existing.session_id ?? session.id, idempotentReplay: true,
+      });
+    };
+    const existing = await findExisting(db);
+    if (existing) return replay(existing);
+
+    // Excess session after a plan downgrade: already-open sockets are
+    // disconnected by the admin change, but never let one send anyway.
+    try {
+      await sessions.assertSessionWithinPlanLimit(session);
+    } catch (err) {
+      if (err instanceof SessionError) throw new HttpError(err.status, err.message);
+      throw err;
     }
 
     const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
@@ -124,7 +135,26 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
            VALUES (?,?,?,?,?,'failed','WhatsApp session is not connected',?,?,?,?)`,
           id, tenantId, session.id, to, text, idempotencyKey, requestHash, now, now,
         );
-      } catch { /* idempotency race: another request won; fall through to 409 */ }
+      } catch (err: any) {
+        // Idempotency race: a concurrent request with this key won.
+        // Report ITS message id (the old code reported a phantom id that
+        // was never inserted), or replay/conflict by payload hash.
+        if (err?.code === '23505' || /UNIQUE|unique/.test(err?.message ?? '')) {
+          const winner = await findExisting(db);
+          if (winner) {
+            if (winner.request_hash !== requestHash) {
+              throw new HttpError(409, 'Idempotency-Key already used with a different payload');
+            }
+            if (winner.status !== 'failed') return replay(winner);
+            throw new HttpError(
+              409,
+              'WhatsApp session is not connected. Connect via POST /api/sessions/connect and scan QR first',
+              { messageId: winner.id, sessionId: session.id },
+            );
+          }
+        }
+        throw err;
+      }
       throw new HttpError(
         409,
         'WhatsApp session is not connected. Connect via POST /api/sessions/connect and scan QR first',
@@ -135,10 +165,16 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
     // Plan-limit check + insert in one transaction: no race past the limit.
     const id = newId();
     const now = nowIso();
+    let raceWinner: any = null;
     await db.transaction(async (tx) => {
       // Serialize concurrent sends for this tenant so the limit check+insert
       // cannot race past the plan limit (advisory lock on PostgreSQL).
       await tx.lockKey(`send:${tenantId}`);
+      // Re-check idempotency under the lock: a concurrent same-key send
+      // that committed first is now visible. Without this the insert hit
+      // the unique index and the loser got a 500 instead of a replay.
+      raceWinner = await findExisting(tx);
+      if (raceWinner) return;
       const limits = await getEffectiveLimits(tx, tenantId);
       if (!limits) throw new HttpError(404, 'Tenant not found');
       if ((await usedThisMonth(tx)) >= limits.messageLimit) {
@@ -153,6 +189,7 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
       );
     });
 
+    if (raceWinner) return replay(raceWinner);
     queue.enqueue(id, tenantId, session.id, to, text);
     res.status(202).json({ ok: true, messageId: id, status: 'queued', sessionId: session.id });
   }));

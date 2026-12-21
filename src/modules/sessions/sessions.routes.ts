@@ -51,7 +51,14 @@ export function sessionRoutes(config: Config, db: Database, sessions: SessionMan
 
   /** Start a session and wait briefly for a QR/open event. */
   const connectAndWait = async (row: SessionRow) => {
-    await sessions.startSession(row);
+    try {
+      await sessions.startSession(row);
+    } catch (err) {
+      // e.g. deleted mid-start (404), disabled/downgraded (403): these
+      // used to escape as 500s because only Pairing/Restart errors mapped.
+      if (err instanceof SessionError) throw new HttpError(err.status, err.message);
+      throw err;
+    }
     const deadline = Date.now() + 5000;
     let session = await sessions.sessionObject(row);
     while (Date.now() < deadline && session.status === 'connecting') {
@@ -71,6 +78,7 @@ export function sessionRoutes(config: Config, db: Database, sessions: SessionMan
       return await sessions.requestPairingCodeForSession(row, parsed.data.phone);
     } catch (err) {
       if (err instanceof PairingCodeError) throw new HttpError(err.status, err.message);
+      if (err instanceof SessionError) throw new HttpError(err.status, err.message);
       throw err;
     }
   };
@@ -80,6 +88,7 @@ export function sessionRoutes(config: Config, db: Database, sessions: SessionMan
       return await sessions.restartSession(row);
     } catch (err) {
       if (err instanceof RestartSessionError) throw new HttpError(err.status, err.message);
+      if (err instanceof SessionError) throw new HttpError(err.status, err.message);
       throw err;
     }
   };

@@ -3,23 +3,22 @@ import {
   ReloadOutlined, SearchOutlined, SettingOutlined, TeamOutlined,
 } from '@ant-design/icons';
 import {
-  Alert, Button, Card, Col, Dropdown, Empty, Input, InputNumber, Progress, Radio, Row, Select,
-  Space, Statistic, Switch, Table, Tag, Typography, message, type MenuProps,
+  Alert, App, Button, Card, Col, Dropdown, Empty, Input, InputNumber, Popconfirm, Progress,
+  Radio, Row, Select, Space, Statistic, Switch, Table, Tag, Typography, type MenuProps,
 } from 'antd';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   api, type AdminStats, type AdminTenant, type MiddlewareHealthRow,
   type MiddlewarePreset, type MiddlewareSettings,
 } from '../../api/client';
-import { StatusTag, formatDate } from '../../components/common';
+import { StatusTag, formatDate, planLabel } from '../../components/common';
 import { useLang } from '../../i18n';
 
 const { Title, Paragraph, Text } = Typography;
 
 export function AdminOverviewPage() {
-  const navigate = useNavigate();
-  const { t, lang } = useLang();
+  const { t } = useLang();
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -53,7 +52,7 @@ export function AdminOverviewPage() {
         <Button icon={<ReloadOutlined />} onClick={reload} style={{ minHeight: 44 }}>{t('refresh')}</Button>
       </div>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
-        action={<Button size="small" onClick={reload}>{t('retry')}</Button>} />}
+        action={<Button size="small" style={{ minHeight: 44 }} onClick={reload}>{t('retry')}</Button>} />}
       <Row gutter={[16, 16]}>
         {cards.map((c) => (
           <Col key={c.title} xs={12} lg={8}>
@@ -67,7 +66,7 @@ export function AdminOverviewPage() {
         <Space wrap>
           {(stats?.tenantsByPlan ?? []).map((p) => (
             <Tag key={p.plan} color="purple" style={{ fontSize: 14, padding: '4px 12px' }}>
-              {p.plan}: {p.count}
+              {planLabel(p.plan)}: {p.count}
             </Tag>
           ))}
           {stats && stats.tenantsByPlan.length === 0 && <Text type="secondary">{t('noCustomers')}</Text>}
@@ -79,6 +78,7 @@ export function AdminOverviewPage() {
 
 
 function CustomLimitsEditor({ row, onSaved }: { row: AdminTenant; onSaved: () => Promise<void> }) {
+  const { message } = App.useApp();
   const { t } = useLang();
   const [msgLimit, setMsgLimit] = useState<number | null>(row.custom_message_limit ?? null);
   const [sessionLimit, setSessionLimit] = useState<number | null>(row.custom_max_sessions ?? null);
@@ -88,9 +88,12 @@ function CustomLimitsEditor({ row, onSaved }: { row: AdminTenant; onSaved: () =>
     setSessionLimit(row.custom_max_sessions ?? null);
   }, [row.custom_message_limit, row.custom_max_sessions]);
   const save = async () => {
+    if (saving) return;
     setSaving(true);
     try {
-      await api.adminSetCustomLimits(row.id, msgLimit, sessionLimit);
+      await api.adminSetCustomLimits(row.id,
+        msgLimit === null ? null : Math.min(10000000, Math.max(1, Math.round(msgLimit))),
+        sessionLimit === null ? null : Math.min(10000, Math.max(1, Math.round(sessionLimit))));
       message.success(t('customLimitsSaved', { name: row.name }));
       await onSaved();
     } catch (err: any) { message.error(err.message); }
@@ -100,12 +103,12 @@ function CustomLimitsEditor({ row, onSaved }: { row: AdminTenant; onSaved: () =>
     <Space direction="vertical" size={6} style={{ width: '100%', marginTop: 8 }}>
       <Text strong style={{ fontSize: 12 }}>{t('customLimitsTitle')}</Text>
       <Text type="secondary" style={{ fontSize: 12 }}>{t('customMessageLimit')}</Text>
-      <InputNumber value={msgLimit ?? undefined} min={1} max={100000000} step={1000}
+      <InputNumber value={msgLimit ?? undefined} min={1} max={10000000} step={1000} precision={0}
         placeholder={t('customLimitDefaultHint')} aria-label={t('customMessageLimit')}
         style={{ width: '100%', minHeight: 44 }}
         onChange={(v) => setMsgLimit(v ?? null)} />
       <Text type="secondary" style={{ fontSize: 12 }}>{t('customSessionLimit')}</Text>
-      <InputNumber value={sessionLimit ?? undefined} min={1} max={100000}
+      <InputNumber value={sessionLimit ?? undefined} min={1} max={10000} precision={0}
         placeholder={t('customLimitDefaultHint')} aria-label={t('customSessionLimit')}
         style={{ width: '100%', minHeight: 44 }}
         onChange={(v) => setSessionLimit(v ?? null)} />
@@ -117,7 +120,8 @@ function CustomLimitsEditor({ row, onSaved }: { row: AdminTenant; onSaved: () =>
 }
 
 export function AdminCustomersPage() {
-  const { t, lang } = useLang();
+  const { message } = App.useApp();
+  const { t } = useLang();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [search, setSearch] = useState('');
@@ -128,15 +132,18 @@ export function AdminCustomersPage() {
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
 
+  const seq = useRef(0);
   const reload = useCallback(async () => {
+    const mine = ++seq.current;
     setLoading(true);
     try {
       const res = await api.adminTenants(pageSize, (page - 1) * pageSize, appliedSearch || undefined);
+      if (seq.current !== mine) return;
       setRows(res.tenants);
       setTotal(res.pagination.total);
       setError(null);
-    } catch (err: any) { setError(err.message); }
-    finally { setLoading(false); }
+    } catch (err: any) { if (seq.current === mine) setError(err.message); }
+    finally { if (seq.current === mine) setLoading(false); }
   }, [page, pageSize, appliedSearch]);
 
   useEffect(() => { reload(); }, [reload]);
@@ -145,7 +152,7 @@ export function AdminCustomersPage() {
     setSavingId(row.id);
     try {
       await api.adminSetPlan(row.id, plan);
-      message.success(t('movedToPlan', { name: row.name, plan }));
+      message.success(t('movedToPlan', { name: row.name, plan: planLabel(plan) }));
       await reload();
     } catch (err: any) { message.error(err.message); }
     finally { setSavingId(null); }
@@ -168,15 +175,15 @@ export function AdminCustomersPage() {
         {t('customersHelp')}
       </Paragraph>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
-        action={<Button size="small" onClick={reload}>{t('retry')}</Button>} />}
+        action={<Button size="small" style={{ minHeight: 44 }} onClick={reload}>{t('retry')}</Button>} />}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
         <Input placeholder={t('searchBusinessEmail')} value={search}
-          style={{ flex: '1 1 220px', maxWidth: 340, minWidth: 0 }}
+          style={{ flex: '1 1 220px', maxWidth: 340, minWidth: 0, minHeight: 44, fontSize: 16 }}
           onChange={(e) => setSearch(e.target.value)}
           onPressEnter={() => { setAppliedSearch(search.trim()); setPage(1); }} />
-        <Button icon={<SearchOutlined />}
+        <Button icon={<SearchOutlined />} style={{ minHeight: 44 }}
           onClick={() => { setAppliedSearch(search.trim()); setPage(1); }}>{t('search')}</Button>
-        <Button icon={<ReloadOutlined />} onClick={reload}>{t('refresh')}</Button>
+        <Button icon={<ReloadOutlined />} style={{ minHeight: 44 }} onClick={reload}>{t('refresh')}</Button>
       </div>
       <Table rowKey="id" loading={loading} dataSource={rows} scroll={{ x: 940 }}
         locale={{ emptyText: (
@@ -184,7 +191,7 @@ export function AdminCustomersPage() {
             ? t('noCustomersMatch', { q: appliedSearch })
             : t('noCustomers')}>
             {appliedSearch && (
-              <Button onClick={() => { setSearch(''); setAppliedSearch(''); setPage(1); }}>
+              <Button style={{ minHeight: 44 }} onClick={() => { setSearch(''); setAppliedSearch(''); setPage(1); }}>
                 {t('clearSearch')}
               </Button>
             )}
@@ -205,7 +212,7 @@ export function AdminCustomersPage() {
             ) },
           { title: t('colPlan'), dataIndex: 'plan', width: 200, render: (_: string, row: AdminTenant) => (
             <div style={{ minWidth: 170 }}>
-              <Select value={row.plan} style={{ width: '100%', minHeight: 44 }} loading={savingId === row.id}
+              <Select value={row.plan} style={{ width: '100%', minHeight: 44 }} loading={savingId === row.id} disabled={savingId === row.id}
                 onChange={(plan) => changePlan(row, plan)}
                 options={[
                   { value: 'free', label: 'Free' },
@@ -243,7 +250,8 @@ export function AdminCustomersPage() {
           ) },
           { title: t('colJoined'), dataIndex: 'created_at', width: 140, render: formatDate },
           { title: t('colDisabled'), width: 90, render: (_: unknown, row: AdminTenant) => (
-            <Switch checked={row.disabled} loading={savingId === row.id}
+            <Switch checked={row.disabled} loading={savingId === row.id} disabled={savingId === row.id}
+              aria-label={`${t('colDisabled')}: ${row.name}`}
               checkedChildren={t('switchOff')} unCheckedChildren={t('switchOn')}
               onChange={(checked) => changeDisabled(row, checked)} />
           ) },
@@ -284,6 +292,7 @@ interface FlatHealthRow {
 }
 
 export function AdminCustomerHealthPage() {
+  const { message } = App.useApp();
   const navigate = useNavigate();
   const { t } = useLang();
   const [health, setHealth] = useState<MiddlewareHealthRow[]>([]);
@@ -466,7 +475,7 @@ export function AdminCustomerHealthPage() {
             ) },
             { title: t('colCustomerPreset'), width: 120, render: (_: unknown, row: FlatHealthRow) => (
               row.tenant.middlewarePreset
-                ? <Tag color="purple">{row.tenant.middlewarePreset}</Tag>
+                ? <Tag color="purple">{t({ conservative: 'presetConservative', moderate: 'presetModerate', aggressive: 'presetAggressive', 'high-volume': 'presetHighVolume' }[row.tenant.middlewarePreset] ?? row.tenant.middlewarePreset)}</Tag>
                 : <Text type="secondary">{t('globalSettings')}</Text>
             ) },
             { title: '', width: 56, fixed: 'right', render: (_: unknown, row: FlatHealthRow) => (
@@ -485,8 +494,9 @@ export function AdminCustomerHealthPage() {
 }
 
 export function AdminMiddlewarePage() {
+  const { message } = App.useApp();
   const navigate = useNavigate();
-  const { t, lang } = useLang();
+  const { t } = useLang();
   const [settings, setSettings] = useState<MiddlewareSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -506,10 +516,39 @@ export function AdminMiddlewarePage() {
     setSettings((s) => (s ? { ...s, [key]: value } : s));
 
   const save = async () => {
-    if (!settings) return;
+    if (!settings || saving) return;
+    // Same cross-field rules the backend enforces — caught here with a
+    // specific localized message instead of a generic validation error.
+    if (settings.maxPerMinute == null || settings.maxPerHour == null || settings.maxPerDay == null) {
+      message.error(t('mwRequired'));
+      return;
+    }
+    if (settings.maxPerHour < settings.maxPerMinute
+      || settings.maxPerDay < settings.maxPerHour
+      || (settings.minDelayMs !== null && settings.maxDelayMs !== null
+        && settings.minDelayMs > settings.maxDelayMs)) {
+      message.error(t('errMwOrder'));
+      return;
+    }
     setSaving(true);
     try {
-      const res = await api.adminSaveMiddleware(settings);
+      const clamp = (v: number | null, min: number, max: number) =>
+        (v === null ? null : Math.min(max, Math.max(min, v)));
+      const res = await api.adminSaveMiddleware({
+        ...settings,
+        maxPerMinute: clamp(settings.maxPerMinute, 1, 60)!,
+        maxPerHour: clamp(settings.maxPerHour, 1, 5000)!,
+        maxPerDay: clamp(settings.maxPerDay, 1, 20000)!,
+        minDelayMs: clamp(settings.minDelayMs, 0, 60000),
+        maxDelayMs: clamp(settings.maxDelayMs, 0, 120000),
+        newChatDelayMs: clamp(settings.newChatDelayMs, 0, 120000),
+        maxIdenticalMessages: clamp(settings.maxIdenticalMessages, 1, 100),
+        burstAllowance: clamp(settings.burstAllowance, 0, 100),
+        warmupDays: clamp(settings.warmupDays, 0, 30),
+        day1Limit: clamp(settings.day1Limit, 1, 1000),
+        growthFactor: clamp(settings.growthFactor, 1, 5),
+        groupMultiplier: clamp(settings.groupMultiplier, 0.1, 2),
+      });
       setSettings(res.settings);
       message.success(t('mwSaved'));
     } catch (err: any) { message.error(err.message); }
@@ -517,6 +556,7 @@ export function AdminMiddlewarePage() {
   };
 
   const reset = async () => {
+    if (saving) return;
     setSaving(true);
     try {
       const res = await api.adminResetMiddleware();
@@ -528,16 +568,18 @@ export function AdminMiddlewarePage() {
 
   const numField = (
     label: string, key: keyof MiddlewareSettings,
-    opts: { min: number; max: number; step?: number; nullable?: boolean; hint?: string },
+    opts: { min: number; max: number; step?: number; nullable?: boolean; hint?: string; precision?: number },
   ) => (
     <Col xs={24} sm={12} lg={8} key={key}>
       <Text strong style={{ display: 'block', marginBottom: 4 }}>{label}</Text>
       <InputNumber
         style={{ width: '100%', minHeight: 44 }}
         min={opts.min} max={opts.max} step={opts.step ?? 1}
+        precision={opts.precision ?? 0}
+        aria-label={label}
         value={(settings?.[key] as number | null) ?? undefined}
         placeholder={opts.nullable ? t('presetValuePlaceholder') : undefined}
-        onChange={(v) => set(key, (v ?? (opts.nullable ? null : opts.min)) as never)}
+        onChange={(v) => set(key, (v ?? null) as never)}
       />
       {opts.hint && <Text type="secondary" style={{ fontSize: 12 }}>{opts.hint}</Text>}
     </Col>
@@ -551,7 +593,7 @@ export function AdminMiddlewarePage() {
         display: 'flex', gap: 12, alignItems: 'flex-start',
         border: '1px solid #f0f0f0', borderRadius: 8, padding: 12, height: '100%',
       }}>
-        <Switch checked={Boolean(settings?.[key])} style={{ minWidth: 44, marginTop: 2 }}
+        <Switch checked={Boolean(settings?.[key])} aria-label={label} style={{ minWidth: 44, marginTop: 2 }}
           onChange={(checked) => set(key, checked)} />
         <div style={{ minWidth: 0 }}>
           <Text strong>{label}</Text>
@@ -576,7 +618,7 @@ export function AdminMiddlewarePage() {
         message={t('mwReconnectTitle')}
         description={t('mwReconnectDesc')} />
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
-        action={<Button size="small" onClick={reload}>{t('retry')}</Button>} />}
+        action={<Button size="small" style={{ minHeight: 44 }} onClick={reload}>{t('retry')}</Button>} />}
 
       <Card title={t('choosePreset')} loading={loading} style={{ marginBottom: 16 }}>
         <Radio.Group value={settings?.preset} style={{ width: '100%' }}
@@ -633,8 +675,8 @@ export function AdminMiddlewarePage() {
         <Row gutter={[16, 16]}>
           {numField(t('warmUpDays'), 'warmupDays', { min: 0, max: 30, nullable: true, hint: t('emptyPresetHint') })}
           {numField(t('day1Limit'), 'day1Limit', { min: 1, max: 1000, nullable: true, hint: t('emptyPresetHint') })}
-          {numField(t('growthFactor'), 'growthFactor', { min: 1, max: 5, step: 0.1, nullable: true, hint: t('emptyPresetHint') })}
-          {numField(t('groupMultiplier'), 'groupMultiplier', { min: 0.1, max: 2, step: 0.1, nullable: true, hint: t('emptyPresetHint') })}
+          {numField(t('growthFactor'), 'growthFactor', { min: 1, max: 5, step: 0.1, nullable: true, hint: t('emptyPresetHint'), precision: 2 })}
+          {numField(t('groupMultiplier'), 'groupMultiplier', { min: 0.1, max: 2, step: 0.1, nullable: true, hint: t('emptyPresetHint'), precision: 2 })}
         </Row>
       </Card>
 
@@ -647,13 +689,20 @@ export function AdminMiddlewarePage() {
       </Card>
 
       <Space wrap style={{ marginBottom: 24 }}>
-        <Button type="primary" size="large" loading={saving} onClick={save}
+        <Button type="primary" size="large" loading={saving} disabled={!settings} onClick={save}
           style={{ minHeight: 48, minWidth: 160 }}>
           {t('saveSettings')}
         </Button>
-        <Button size="large" loading={saving} onClick={reset} style={{ minHeight: 48 }}>
-          {t('resetDefault')}
-        </Button>
+        <Popconfirm title={t('mwResetConfirm')} description={t('mwResetConfirmBody')}
+          okText={t('resetDefault')} cancelText={t('cancel')}
+          overlayStyle={{ maxWidth: 'calc(100vw - 32px)' }}
+          okButtonProps={{ danger: true, style: { minHeight: 44 } }}
+          cancelButtonProps={{ style: { minHeight: 44 } }}
+          onConfirm={reset}>
+          <Button size="large" loading={saving} disabled={!settings} style={{ minHeight: 48 }}>
+            {t('resetDefault')}
+          </Button>
+        </Popconfirm>
       </Space>
 
       <Card style={{ marginBottom: 16 }}>

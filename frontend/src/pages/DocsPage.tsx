@@ -76,9 +76,9 @@ export default function DocsPage() {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
           <LanguageSelector compact />
-          <Button type="text" size="large" style={{ minHeight: 44 }}>
-            <Link to="/">{t('backHome')}</Link>
-          </Button>
+          <Link to="/">
+            <Button type="text" size="large" style={{ minHeight: 44 }}>{t('backHome')}</Button>
+          </Link>
         </div>
       </header>
 
