@@ -1,6 +1,6 @@
 import {
   ApiOutlined, CheckCircleOutlined, KeyOutlined, MessageOutlined,
-  QrcodeOutlined, SafetyOutlined, ThunderboltOutlined,
+  QrcodeOutlined, SafetyOutlined, TeamOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { Button, Card, Col, Collapse, Layout, Row, Space, Typography } from 'antd';
 import { memo, useEffect, useState } from 'react';
@@ -22,9 +22,10 @@ const TAP = { minHeight: 44 } as const;
 const SECTION_PAD = 'clamp(16px, 5vw, 24px)';
 
 const FALLBACK_PLANS: Plan[] = [
-  { id: 'free', name: 'Free', monthly_message_limit: 100, price_inr: 0 },
-  { id: 'basic', name: 'Basic', monthly_message_limit: 5000, price_inr: 499 },
-  { id: 'pro', name: 'Pro', monthly_message_limit: 50000, price_inr: 1999 },
+  { id: 'free', name: 'Free', monthly_message_limit: 100, price_inr: 0, max_sessions: 1 },
+  { id: 'basic', name: 'Basic', monthly_message_limit: 5000, price_inr: 499, max_sessions: 5 },
+  { id: 'pro', name: 'Pro', monthly_message_limit: 50000, price_inr: 1999, max_sessions: 25 },
+  { id: 'custom', name: 'Custom', monthly_message_limit: 500000, price_inr: 0, max_sessions: 500, is_custom: 1 },
 ];
 
 const FEATURES = [
@@ -200,6 +201,17 @@ export default function LandingPage() {
               </Col>
             ))}
           </Row>
+          <Card style={{ marginTop: 16, borderColor: '#d9c2ff', background: '#faf7ff' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-start' }}>
+              <div style={{ fontSize: 28, lineHeight: 1, color: '#5b00e6' }}><TeamOutlined /></div>
+              <div style={{ flex: '1 1 260px', minWidth: 0 }}>
+                <Title level={4} style={{ marginTop: 0, marginBottom: 8 }}>{t('f7t')}</Title>
+                <Paragraph style={{ color: SECONDARY, lineHeight: 1.6, marginBottom: 0 }}>
+                  {t('f7')}
+                </Paragraph>
+              </div>
+            </div>
+          </Card>
         </section>
 
         <section style={{ maxWidth: 1100, margin: '0 auto', padding: `48px ${SECTION_PAD} 8px` }}>
@@ -236,8 +248,10 @@ export default function LandingPage() {
         }}>
           <Title level={2} style={{ textAlign: 'center' }}>{t('simplePricing')}</Title>
           <Row gutter={[16, 16]} justify="center">
-            {plans.map((plan) => (
-              <Col key={plan.id} xs={24} sm={12} lg={8}>
+            {plans.map((plan) => {
+              const isCustom = Boolean(plan.is_custom) || plan.id === 'custom';
+              return (
+              <Col key={plan.id} xs={24} sm={12} lg={6}>
                 <Card style={{
                   height: '100%', textAlign: 'center',
                   borderColor: plan.id === 'basic' ? '#5b00e6' : undefined,
@@ -245,23 +259,55 @@ export default function LandingPage() {
                 }}>
                   <Title level={3}>{plan.name}</Title>
                   <Title level={2} style={{ margin: '8px 0' }}>
-                    {plan.price_inr === 0 ? '₹0' : `₹${plan.price_inr.toLocaleString('en-IN')}`}
-                    <Text style={{ color: SECONDARY, fontSize: 14 }}> {t('perMonth')}</Text>
+                    {isCustom ? t('customPlanPrice')
+                      : plan.price_inr === 0 ? '₹0' : `₹${plan.price_inr.toLocaleString('en-IN')}`}
+                    {!isCustom && <Text style={{ color: SECONDARY, fontSize: 14 }}> {t('perMonth')}</Text>}
                   </Title>
-                  <Paragraph>
-                    <CheckCircleOutlined style={{ color: '#52c41a' }} />{' '}
-                    {plan.monthly_message_limit.toLocaleString('en-IN')} {t('messagesMonth')}
-                  </Paragraph>
-                  <Paragraph style={{ color: SECONDARY }}>
-                    <CheckCircleOutlined style={{ color: '#52c41a' }} /> {t('apiKeysWebhook')}
-                  </Paragraph>
-                  <Button type={plan.id === 'basic' ? 'primary' : 'default'} block
-                    size="large" style={TAP} onClick={() => navigate('/register')}>
-                    {plan.price_inr === 0 ? t('startFree') : t('getStarted')}
-                  </Button>
+                  {isCustom ? (
+                    <>
+                      <Paragraph>
+                        <CheckCircleOutlined style={{ color: '#52c41a' }} /> {t('customFeatureSessions')}
+                      </Paragraph>
+                      <Paragraph>
+                        <CheckCircleOutlined style={{ color: '#52c41a' }} /> {t('customFeatureMessages')}
+                      </Paragraph>
+                      <Paragraph style={{ color: SECONDARY }}>
+                        <CheckCircleOutlined style={{ color: '#52c41a' }} /> {t('customFeatureSupport')}
+                      </Paragraph>
+                    </>
+                  ) : (
+                    <>
+                      <Paragraph>
+                        <CheckCircleOutlined style={{ color: '#52c41a' }} />{' '}
+                        {plan.monthly_message_limit.toLocaleString('en-IN')} {t('messagesMonth')}
+                      </Paragraph>
+                      {plan.max_sessions !== undefined && (
+                        <Paragraph>
+                          <CheckCircleOutlined style={{ color: '#52c41a' }} />{' '}
+                          {plan.max_sessions === 1 ? t('whatsappNumberOne')
+                            : t('whatsappNumbers', { count: plan.max_sessions })}
+                        </Paragraph>
+                      )}
+                      <Paragraph style={{ color: SECONDARY }}>
+                        <CheckCircleOutlined style={{ color: '#52c41a' }} /> {t('apiKeysWebhook')}
+                      </Paragraph>
+                    </>
+                  )}
+                  {isCustom ? (
+                    <Button type="primary" block size="large" style={TAP}
+                      href="mailto:88task@win777.sbs">
+                      {t('talkToUs')}
+                    </Button>
+                  ) : (
+                    <Button type={plan.id === 'basic' ? 'primary' : 'default'} block
+                      size="large" style={TAP} onClick={() => navigate('/register')}>
+                      {plan.price_inr === 0 ? t('startFree') : t('getStarted')}
+                    </Button>
+                  )}
                 </Card>
               </Col>
-            ))}
+              );
+            })}
           </Row>
           <Paragraph style={{ color: SECONDARY, textAlign: 'center', marginTop: 16 }}>
             {t('paymentsSoon')}

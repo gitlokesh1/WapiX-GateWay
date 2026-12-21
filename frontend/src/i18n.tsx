@@ -304,7 +304,7 @@ const DICT: Record<string, [string, string, string]> = {
   switchOff: ['off', 'band', '关'],
   switchOn: ['on', 'chalu', '开'],
   // Customer health
-  healthHelp: ['Each customer WhatsApp status, ban risk, warm-up and rate usage. Use the 3-dot menu on each row to Pause/Resume and change the customer preset.', 'Har customer ka WhatsApp status, ban risk, warm-up aur rate usage. Har row ke 3-dot menu se Pause/Resume aur customer preset badal sakte ho.', '每位客户的 WhatsApp 状态、封号风险、预热和速率用量。通过每行的三点菜单可暂停/恢复并更改客户预设。'],
+  healthHelp: ['One row per WhatsApp session: status, ban risk, warm-up and rate usage. Use the 3-dot menu on each row to Pause/Resume that session and change the tenant preset.', 'Har WhatsApp session ki ek row: status, ban risk, warm-up aur rate usage. Har row ke 3-dot menu se us session ko Pause/Resume karo aur tenant preset badlo.', '每个 WhatsApp 会话一行：状态、封号风险、预热和速率用量。通过每行的三点菜单可暂停/恢复该会话并更改租户预设。'],
   pausedByAdmin: ['Paused by admin', 'Admin ne pause kiya', '管理员已暂停'],
   noLiveSession: ['No live session', 'Live session nahi hai', '无实时会话'],
   colCustomer: ['Customer', 'Customer', '客户'],
@@ -378,6 +378,66 @@ const DICT: Record<string, [string, string, string]> = {
   saveSettings: ['Save settings', 'Settings save karo', '保存设置'],
   resetDefault: ['Reset to default', 'Default par wapas', '恢复默认'],
   healthCardText: ['Every customer ban risk, warm-up and rate usage — open it from Customer Health in the admin sidebar.', 'Har customer ka ban risk, warm-up aur rate usage — admin sidebar mein Customer Health se kholo.', '每位客户的封号风险、预热和速率用量 — 从管理侧边栏的“客户健康”打开。'],
+
+  // Multi-session
+  whatsappSessions: ['WhatsApp Sessions', 'WhatsApp Sessions', 'WhatsApp 会话'],
+  sessionsIntro: ['Connect one or more WhatsApp numbers. Each number is a separate session — pick which number sends each message.', 'Ek ya zyada WhatsApp number connect karo. Har number ek alag session hai — har message kis number se jayega, aap chuno.', '连接一个或多个 WhatsApp 号码。每个号码是一个独立会话 — 您可以选择用哪个号码发送每条消息。'],
+  sessionsUsage: ['{used} / {limit} sessions used', '{used} / {limit} session use hue', '已使用 {used} / {limit} 个会话'],
+  sessionsPlanLimit: ['Your plan allows up to {limit} WhatsApp numbers.', 'Aapke plan mein {limit} WhatsApp number tak allowed hain.', '您的套餐最多允许 {limit} 个 WhatsApp 号码。'],
+  addSession: ['Add session', 'Session jodo', '添加会话'],
+  createSession: ['Create session', 'Session banao', '创建会话'],
+  sessionName: ['Session name (optional)', 'Session ka naam (optional)', '会话名称（可选）'],
+  sessionNamePlaceholder: ['e.g. Shop number, Support, Seller Ram', 'jaise Shop number, Support, Seller Ram', '例如 店铺号码、客服、卖家 Ram'],
+  sessionNameHelp: ['A friendly name so you can recognise this number later.', 'Ek aasan naam, taaki baad mein is number ko pehchan sako.', '一个方便识别的名称，方便日后辨认此号码。'],
+  externalIdLabel: ['External ID (optional)', 'External ID (optional)', '外部 ID（可选）'],
+  externalIdPlaceholder: ['e.g. user_123 from your platform', 'jaise aapke platform ka user_123', '例如 您平台的 user_123'],
+  externalIdHelp: ['Your own platform user ID for this number. If your platform has many users, give each user their own session with their user ID here — then send messages for that user from their own WhatsApp.', 'Is number ke liye aapke apne platform ka user ID. Agar aapke platform par bahut user hain, to har user ko yahan uske user ID ke saath apna session do — phir us user ke message usi ke WhatsApp se jayenge.', '此号码对应的您平台用户 ID。如果您的平台有很多用户，请为每位用户在此填写其用户 ID 并创建专属会话 — 之后即可用该用户自己的 WhatsApp 发送消息。'],
+  defaultBadge: ['Default', 'Default', '默认'],
+  unnamedSession: ['WhatsApp session', 'WhatsApp session', 'WhatsApp 会话'],
+  lastConnected: ['Last connected: {date}', 'Aakhri baar connect: {date}', '最后连接：{date}'],
+  neverConnected: ['Never connected yet', 'Abhi tak connect nahi hua', '尚未连接过'],
+  noSessions: ['No WhatsApp sessions yet', 'Abhi koi WhatsApp session nahi hai', '暂无 WhatsApp 会话'],
+  noSessionsHint: ['Add your first session, then connect it by scanning a QR code or with a pairing code.', 'Apna pehla session jodo, phir QR code scan karke ya pairing code se connect karo.', '添加您的第一个会话，然后扫描二维码或使用配对码连接。'],
+  addFirstSession: ['Add your first session', 'Pehla session jodo', '添加第一个会话'],
+  sessionLimitReached: ['Session limit reached for your plan. Upgrade your plan to add more WhatsApp numbers.', 'Aapke plan ki session limit poori ho gayi. Zyada WhatsApp number jodne ke liye plan upgrade karo.', '已达到您套餐的会话上限。升级套餐可添加更多 WhatsApp 号码。'],
+  viewPlansUpgrade: ['View plans to upgrade', 'Upgrade ke liye plans dekho', '查看套餐以升级'],
+  sessionAdded: ['Session added. Now connect it with QR or pairing code.', 'Session jud gaya. Ab QR ya pairing code se connect karo.', '会话已添加。现在用二维码或配对码连接它。'],
+  deleteSessionTitle: ['Delete this session?', 'Ye session delete karein?', '删除此会话吗？'],
+  deleteSessionBody: ['The WhatsApp number will be unlinked from Wapix and its saved login removed. To use it again you will need to add a new session and scan QR again. Message history stays.', 'WhatsApp number Wapix se unlink ho jayega aur uska saved login hat jayega. Phir use karne ke liye naya session jodkar QR phir scan karna hoga. Message history rahegi.', '该 WhatsApp 号码将从 Wapix 解除关联，保存的登录也会被删除。再次使用时需要新建会话并重新扫描二维码。消息记录会保留。'],
+  sessionDeleted: ['Session deleted', 'Session delete ho gaya', '会话已删除'],
+  sessionsConnected: ['WhatsApp numbers connected', 'Connect WhatsApp number', '已连接的 WhatsApp 号码'],
+  manageSessions: ['Manage sessions', 'Sessions manage karo', '管理会话'],
+  sendFromSession: ['Send from (WhatsApp session)', 'Kis number se bhejein (WhatsApp session)', '发送号码（WhatsApp 会话）'],
+  selectSession: ['Select a connected session', 'Connect session chuno', '选择已连接的会话'],
+  sessionNotConnectedHint: ['not connected', 'connect nahi hai', '未连接'],
+  noConnectedSession: ['No WhatsApp session is connected yet. Connect a number first, then send.', 'Abhi koi WhatsApp session connect nahi hai. Pehle number connect karo, phir bhejo.', '尚无已连接的 WhatsApp 会话。请先连接号码，然后再发送。'],
+  pleaseSelectSession: ['Please select a connected WhatsApp session', 'Connect WhatsApp session chuno', '请选择已连接的 WhatsApp 会话'],
+  colSession: ['Session', 'Session', '会话'],
+  whatsappNumbers: ['{count} WhatsApp numbers', '{count} WhatsApp number', '{count} 个 WhatsApp 号码'],
+  whatsappNumberOne: ['1 WhatsApp number', '1 WhatsApp number', '1 个 WhatsApp 号码'],
+  f7t: ['Many numbers, one account', 'Ek account, bahut number', '一个账户，多个号码'],
+  f7: ['Connect many WhatsApp numbers in one account. Building a platform? Each of your users can bind their own WhatsApp and send from their own number.', 'Ek account mein bahut WhatsApp number connect karo. Platform bana rahe ho? Har user apna WhatsApp jodkar apne number se bhej sakta hai.', '在一个账户中连接多个 WhatsApp 号码。正在搭建平台？您的每位用户都可以绑定自己的 WhatsApp，并用自己的号码发送。'],
+  colSessions: ['Sessions', 'Sessions', '会话'],
+  sessionsConnectedCount: ['{connected}/{total} connected', '{connected}/{total} connected', '已连接 {connected}/{total}'],
+  tenantPresetMenu: ['Tenant preset (applies to all its sessions, on next reconnect)', 'Tenant preset (uske saare sessions par, naye reconnect par)', '租户预设（适用于其全部会话，下次重新连接时生效）'],
+  sessionPauseDone: ['{name} session paused', '{name} session pause ho gaya', '{name} 会话已暂停'],
+  sessionResumeDone: ['{name} session resumed', '{name} session resume ho gaya', '{name} 会话已恢复'],
+  errSessionLimit: ['Session limit reached for your plan. Upgrade your plan to add more WhatsApp numbers.', 'Aapke plan ki session limit poori ho gayi. Zyada WhatsApp number jodne ke liye plan upgrade karo.', '已达到您套餐的会话上限。升级套餐可添加更多 WhatsApp 号码。'],
+  errDuplicateExternalId: ['This external ID is already used by another session. Use a different external ID.', 'Ye external ID pehle se doosre session mein use ho raha hai. Doosra external ID do.', '此外部 ID 已被其他会话使用。请使用不同的外部 ID。'],
+  errSessionNotFound: ['This session was not found. It may have been deleted — refresh the page.', 'Ye session nahi mila. Shayad delete ho gaya hai — page refresh karo.', '未找到此会话。它可能已被删除 — 请刷新页面。'],
+
+  customPlanPrice: ['Custom', 'Custom', '定制'],
+  talkToUs: ['Talk to us', 'Humse baat karo', '联系我们'],
+  customFeatureSessions: ['Custom WhatsApp numbers — as many as you need', 'Custom WhatsApp number — jitne chahiye utne', '定制 WhatsApp 号码数量 — 按需配置'],
+  customFeatureMessages: ['Custom monthly message limit', 'Custom monthly message limit', '定制每月消息额度'],
+  customFeatureSupport: ['Priority support', 'Priority support', '优先支持'],
+  customPlanNote: ['Price and limits agreed with you directly. Email us and we will set it up.', 'Price aur limit aapse seedha tay hogi. Email karo, hum set kar denge.', '价格和额度将与您直接商定。给我们发邮件，我们会为您开通。'],
+  customLimitsTitle: ['Custom limits', 'Custom limits', '定制额度'],
+  customMessageLimit: ['Message limit / month', 'Message limit / month', '每月消息额度'],
+  customSessionLimit: ['WhatsApp sessions limit', 'WhatsApp session limit', 'WhatsApp 会话上限'],
+  customLimitDefaultHint: ['Empty = plan default', 'Khali = plan default', '留空 = 套餐默认值'],
+  customLimitsSaved: ['{name} custom limits saved', '{name} ki custom limit save ho gayi', '{name} 的定制额度已保存'],
+  saveCustomLimits: ['Save limits', 'Limit save karo', '保存额度'],
   openCustomerHealth: ['Open Customer Health', 'Customer Health kholo', '打开客户健康'],
 };
 
@@ -393,6 +453,9 @@ export function localizeError(raw: string | undefined | null, lang: Lang = getLa
   const m = (raw ?? '').toLowerCase();
   const pick = (k: string) => tr(lang, k);
   if (!m) return pick('errGeneric');
+  if (/session limit|too many sessions|max.*sessions|sessions.*limit/.test(m)) return pick('errSessionLimit');
+  if (/external ?id/.test(m) && /already|duplicate|exists|unique|in use/.test(m)) return pick('errDuplicateExternalId');
+  if (/session not found|no such session/.test(m)) return pick('errSessionNotFound');
   if (/invalid credentials|wrong password|email or password|invalid email or password/.test(m)) return pick('errInvalidLogin');
   if (/already registered|already exists|duplicate|unique/.test(m)) return pick('errEmailExists');
   if (/not connected|session is not connected|connect via|scan qr/.test(m)) return pick('errNotConnected');

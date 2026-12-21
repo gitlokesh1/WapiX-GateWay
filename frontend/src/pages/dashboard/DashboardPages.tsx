@@ -1,4 +1,4 @@
-import { CopyOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
+import { CopyOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import {
   Alert, Button, Card, Checkbox, Col, Empty, Form, Input, Modal, Popconfirm, Progress,
   Row, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message,
@@ -6,7 +6,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  api, type ApiKeyRow, type MessageRow, type Plan, type SessionStatus, type Usage,
+  api, type ApiKeyRow, type MessageRow, type Plan, type Usage, type WaSession,
 } from '../../api/client';
 import { useAuth } from '../../auth/AuthContext';
 import { StatusTag, formatDate } from '../../components/common';
@@ -30,44 +30,29 @@ function useLoad<T>(fn: () => Promise<T>, deps: unknown[] = []) {
 }
 
 export function OverviewPage() {
-  const { t, lang } = useLang();
+  const { t } = useLang();
   const { tenant } = useAuth();
   const usage = useLoad<Usage>(() => api.usage());
-  const session = useLoad<SessionStatus>(() => api.sessionStatus());
-  const [restartBusy, setRestartBusy] = useState(false);
-  const restartSession = async () => {
-    setRestartBusy(true);
-    try {
-      const res = await api.sessionRestart();
-      session.setData(res);
-      message.success(t('sessionRestarting'));
-      // Poll a few times until the restored session reports Connected.
-      for (let i = 0; i < 10; i++) {
-        await new Promise((r) => setTimeout(r, 3000));
-        const s = await api.sessionStatus().catch(() => null);
-        if (!s) break;
-        session.setData(s);
-        if (s.status === 'open' || s.status === 'closed') break;
-      }
-    } catch (err: any) { message.error(err.message); }
-    finally { setRestartBusy(false); }
-  };
+  const sessions = useLoad(() => api.listSessions());
   const percent = usage.data
     ? Math.min(100, Math.round((usage.data.usedThisMonth / Math.max(1, usage.data.monthlyLimit)) * 100))
     : 0;
+  const connected = (sessions.data?.sessions ?? []).filter((x) => x.status === 'open').length;
+  const totalSessions = sessions.data?.usage?.used ?? sessions.data?.sessions.length;
+  const sessionLimit = sessions.data?.usage?.limit ?? usage.data?.sessions?.limit;
   return (
     <>
       <Title level={3}>{t('overview')}{tenant?.name ? ` — ${tenant.name}` : ''}</Title>
-      {(usage.error || session.error) && (
+      {(usage.error || sessions.error) && (
         <Alert type="error" showIcon style={{ marginBottom: 16 }}
-          message={usage.error ?? session.error}
-          action={<Button size="small" onClick={() => { usage.reload(); session.reload(); }}>{t('retry')}</Button>} />
+          message={usage.error ?? sessions.error}
+          action={<Button size="small" style={{ minHeight: 44 }} onClick={() => { usage.reload(); sessions.reload(); }}>{t('retry')}</Button>} />
       )}
       <Row gutter={[16, 16]}>
         <Col xs={12} lg={6}>
           <Card loading={usage.loading} style={{ height: '100%' }}>
             <Statistic title={t('currentPlan')} valueStyle={{ overflowWrap: 'anywhere' }} value={usage.data?.plan ?? '—'} />
-            <Link to="/app/plans">{t('viewPlans')}</Link>
+            <Link to="/app/plans" style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44 }}>{t('viewPlans')}</Link>
           </Card>
         </Col>
         <Col xs={12} lg={6}>
@@ -84,24 +69,18 @@ export function OverviewPage() {
           </Card>
         </Col>
         <Col xs={12} lg={6}>
-          <Card loading={session.loading} style={{ height: '100%' }}>
-            <Statistic title={t('whatsappSession')} valueRender={() => (
-              <Space wrap>
-                {session.data ? <StatusTag status={session.data.status} /> : <Text>—</Text>}
-                {session.data?.phone && <Text>{session.data.phone}</Text>}
-              </Space>
-            )} />
-            <Link to="/app/connect">
-              {session.data?.status === 'open' ? t('manageConnection') : t('connectYourNumber')}
-            </Link>
-            {session.data?.canRestart && session.data.status !== 'open' && (
-              <div style={{ marginTop: 8 }}>
-                <Button type="primary" icon={<ReloadOutlined />} loading={restartBusy}
-                  style={{ minHeight: 44 }} onClick={restartSession}>
-                  {restartBusy ? t('restarting') : t('restartSession')}
-                </Button>
-              </div>
+          <Card loading={sessions.loading} style={{ height: '100%' }}>
+            <Statistic title={t('sessionsConnected')} valueStyle={{ overflowWrap: 'anywhere' }}
+              value={sessions.data ? connected : '—'}
+              suffix={sessions.data ? `/ ${totalSessions ?? '—'}` : undefined} />
+            {sessionLimit !== undefined && (
+              <Text type="secondary" style={{ display: 'block' }}>
+                {t('sessionsUsage', { used: totalSessions ?? 0, limit: sessionLimit })}
+              </Text>
             )}
+            <Link to="/app/connect" style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44 }}>
+              {connected > 0 ? t('manageSessions') : t('connectYourNumber')}
+            </Link>
           </Card>
         </Col>
       </Row>
@@ -117,54 +96,58 @@ export function OverviewPage() {
   );
 }
 
-export function ConnectPage() {
-  const { t, lang } = useLang();
-  const [status, setStatus] = useState<SessionStatus | null>(null);
+function SessionCard({ session, onUpdate, onReload, requestPoll }: {
+  session: WaSession;
+  onUpdate: (s: WaSession) => void;
+  onReload: () => Promise<void>;
+  requestPoll: (ms: number) => void;
+}) {
+  const { t } = useLang();
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [pollUntil, setPollUntil] = useState(0);
+  const [panel, setPanel] = useState<'qr' | 'pairing' | null>(
+    session.status === 'qr' || session.status === 'connecting' ? 'qr' : null);
   const [pairPhone, setPairPhone] = useState('');
   const [pairCode, setPairCode] = useState<string | null>(null);
-  const [pairBusy, setPairBusy] = useState(false);
   const [pairError, setPairError] = useState<string | null>(null);
-  const timer = useRef<number | null>(null);
+  const name = session.name?.trim() || t('unnamedSession');
+  const isOpen = session.status === 'open';
 
-  const refresh = useCallback(async () => {
-    try {
-      const s = await api.sessionStatus();
-      setStatus(s);
-      // Don't wipe the "could not connect" guidance while polling a
-      // still-closed session; clear it once QR/connection actually arrives.
-      if (s.status === 'qr' || s.status === 'open' || s.qrDataUrl) setError(null);
-    } catch (err: any) { setError(err.message); }
-    finally { setLoading(false); }
-  }, []);
-
-  useEffect(() => { refresh(); }, [refresh]);
-
+  // QR/connecting sessions show the QR panel without an extra tap.
   useEffect(() => {
-    const shouldPoll = status && (status.status === 'qr' || status.status === 'connecting'
-      || (Date.now() < pollUntil && status.status !== 'open'));
-    if (shouldPoll) {
-      timer.current = window.setInterval(refresh, 3000);
-      return () => { if (timer.current) window.clearInterval(timer.current); };
-    }
-  }, [status?.status, pollUntil, refresh]); // eslint-disable-line react-hooks/exhaustive-deps
+    if ((session.status === 'qr' || session.status === 'connecting') && !panel) setPanel('qr');
+    if (session.status === 'open') { setPanel(null); setPairCode(null); }
+  }, [session.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const connect = async () => {
-    setBusy(true); setError(null);
-    try {
-      const res = await api.sessionConnect();
-      setStatus(res);
-      // QR often arrives a few seconds after this POST returns — keep polling.
-      setPollUntil(Date.now() + 30000);
-      if (res.status === 'closed' && !res.qrDataUrl) {
-        setError(t('connectStartFailed'));
-      }
-    } catch (err: any) { setError(err.message); }
-    finally { setBusy(false); }
+  const run = async (key: string, fn: () => Promise<void>) => {
+    setBusy(key); setError(null);
+    try { await fn(); } catch (err: any) { setError(err.message); }
+    finally { setBusy(null); }
   };
+
+  const connect = () => {
+    setPanel('qr');
+    return run('connect', async () => {
+      const res = await api.connectSession(session.id);
+      onUpdate(res);
+      requestPoll(60000);
+      if (res.status === 'closed' && !res.qrDataUrl) setError(t('connectStartFailed'));
+    });
+  };
+
+  const restart = () => run('restart', async () => {
+    const res = await api.restartSession(session.id);
+    onUpdate(res);
+    requestPoll(60000);
+    message.success(t('sessionRestarting'));
+  });
+
+  const disconnect = (logout: boolean) => run(logout ? 'logout' : 'disconnect', async () => {
+    await api.disconnectSession(session.id, logout);
+    message.success(logout ? t('loggedOutMsg') : t('disconnectedMsg'));
+    setPairCode(null); setPanel(null);
+    await onReload();
+  });
 
   const getPairingCode = async () => {
     const digits = pairPhone.replace(/\D/g, '');
@@ -172,14 +155,14 @@ export function ConnectPage() {
       setPairError(t('pairNumberHint'));
       return;
     }
-    setPairBusy(true); setPairError(null); setPairCode(null);
+    setBusy('pairing'); setPairError(null); setPairCode(null);
     try {
-      const res = await api.sessionPairingCode(digits);
+      const res = await api.pairingCodeSession(session.id, digits);
       setPairCode(res.code);
-      setPollUntil(Date.now() + 120000); // keep checking until linked
-      refresh();
+      requestPoll(120000);
+      await onReload();
     } catch (err: any) { setPairError(err.message); }
-    finally { setPairBusy(false); }
+    finally { setBusy(null); }
   };
 
   const copyPairCode = async () => {
@@ -190,145 +173,298 @@ export function ConnectPage() {
     } catch { message.error(t('errCopy')); }
   };
 
-  const restart = async () => {
-    setBusy(true); setError(null);
-    try {
-      const res = await api.sessionRestart();
-      setStatus(res);
-      setPollUntil(Date.now() + 60000); // keep checking until Connected
-      message.success(t('sessionRestarting'));
-    } catch (err: any) { setError(err.message); }
-    finally { setBusy(false); }
+  const confirmDelete = () => {
+    Modal.confirm({
+      title: t('deleteSessionTitle'),
+      content: t('deleteSessionBody'),
+      okText: t('delete'), cancelText: t('cancel'),
+      okButtonProps: { danger: true, style: { minHeight: 44 } },
+      cancelButtonProps: { style: { minHeight: 44 } },
+      onOk: async () => {
+        try {
+          await api.deleteSession(session.id);
+          message.success(t('sessionDeleted'));
+          await onReload();
+        } catch (err: any) { message.error(err.message); throw err; }
+      },
+    });
   };
 
-  const disconnect = async (logout: boolean) => {
-    setBusy(true); setError(null);
+  const btn = { minHeight: 44 } as const;
+
+  return (
+    <Card style={{ height: '100%' }} styles={{ body: { padding: 16 } }}>
+      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'flex-start' }}>
+          <div style={{ flex: '1 1 160px', minWidth: 0 }}>
+            <Text strong style={{ fontSize: 16, overflowWrap: 'anywhere', display: 'block' }}>{name}</Text>
+            {session.phone && <Text style={{ overflowWrap: 'anywhere' }}>{t('numberLabel', { phone: session.phone })}</Text>}
+          </div>
+          <Space wrap size={4}>
+            {session.isDefault && <Tag color="purple">{t('defaultBadge')}</Tag>}
+            <StatusTag status={session.status} />
+          </Space>
+        </div>
+
+        <Space wrap size={[4, 4]}>
+          {session.externalId && (
+            <Tag style={{ fontFamily: 'monospace', overflowWrap: 'anywhere', whiteSpace: 'normal', height: 'auto', paddingBlock: 2 }}>
+              {session.externalId}
+            </Tag>
+          )}
+          <Text type="secondary" style={{ fontSize: 13 }}>
+            {session.lastConnectedAt
+              ? t('lastConnected', { date: formatDate(session.lastConnectedAt) })
+              : t('neverConnected')}
+          </Text>
+        </Space>
+
+        {error && <Alert type="error" showIcon message={error} />}
+
+        {isOpen && <Alert type="success" showIcon message={t('connectedAlert')} />}
+
+        {!isOpen && session.canRestart && (
+          <Alert type="info" showIcon message={t('restartSessionHint')}
+            description={(
+              <Button type="primary" icon={<ReloadOutlined />} loading={busy === 'restart'}
+                style={{ ...btn, marginTop: 8 }} onClick={restart}>
+                {busy === 'restart' ? t('restarting') : t('restartSession')}
+              </Button>
+            )} />
+        )}
+
+        {!isOpen && panel && (
+          <Tabs className="wapix-session-tabs" activeKey={panel}
+            onChange={(k) => setPanel(k as 'qr' | 'pairing')}
+            items={[
+              {
+                key: 'qr', label: t('qrTab'),
+                children: (
+                  <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+                    <Paragraph type="secondary" style={{ marginBottom: 0 }}>{t('qrHelp')}</Paragraph>
+                    {session.qrDataUrl ? (
+                      <div style={{ textAlign: 'center' }}>
+                        <img src={session.qrDataUrl} alt={t('qrAlt')}
+                          style={{ width: 240, maxWidth: '100%', height: 'auto', border: '1px solid #f0f0f0', borderRadius: 8 }} />
+                        <Paragraph type="secondary" style={{ marginBottom: 0 }}>
+                          {session.qrExpiresAt
+                            ? t('qrExpiresAt', { date: formatDate(session.qrExpiresAt) })
+                            : t('qrExpiresSoon')}
+                        </Paragraph>
+                      </div>
+                    ) : session.status === 'connecting' || busy === 'connect' ? (
+                      <div style={{ textAlign: 'center', padding: 24 }}><Spin tip={t('preparingQr')} /></div>
+                    ) : null}
+                  </Space>
+                ),
+              },
+              {
+                key: 'pairing', label: t('pairingTab'),
+                children: (
+                  <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+                    <Paragraph type="secondary" style={{ marginBottom: 0 }}>{t('pairingHelp')}</Paragraph>
+                    {pairError && <Alert type="error" showIcon message={pairError} />}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      <Input size="large" inputMode="tel" autoComplete="tel"
+                        placeholder="919999999999" aria-label={t('pairNumberAria')}
+                        value={pairPhone} onChange={(e) => setPairPhone(e.target.value)}
+                        onPressEnter={getPairingCode}
+                        style={{ flex: '1 1 180px', minWidth: 0, minHeight: 44, fontSize: 16 }} />
+                      <Button type="primary" size="large" loading={busy === 'pairing'}
+                        style={btn} onClick={getPairingCode}>
+                        {t('getPairingCode')}
+                      </Button>
+                    </div>
+                    <Text type="secondary">{t('exampleIndia')}</Text>
+                    {pairCode && (
+                      <div style={{ textAlign: 'center', padding: '16px 8px', border: '1px solid #f0f0f0', borderRadius: 8 }}>
+                        <div style={{ fontSize: 36, fontWeight: 700, letterSpacing: 4, color: '#5b00e6', overflowWrap: 'anywhere' }}>
+                          {pairCode}
+                        </div>
+                        <Paragraph type="secondary" style={{ marginBottom: 8 }}>{t('pairCodeHelp')}</Paragraph>
+                        <Button icon={<CopyOutlined />} size="large" style={btn} onClick={copyPairCode}>
+                          {t('copyCode')}
+                        </Button>
+                      </div>
+                    )}
+                  </Space>
+                ),
+              },
+            ]} />
+        )}
+
+        <Space wrap>
+          {!isOpen && (
+            <>
+              <Button type="primary" loading={busy === 'connect'} style={btn} onClick={connect}>
+                {session.qrDataUrl ? t('getNewQr') : t('connectWhatsApp')}
+              </Button>
+              <Button style={btn} onClick={() => setPanel('pairing')}>{t('pairingTab')}</Button>
+              {session.canRestart && (
+                <Button icon={<ReloadOutlined />} loading={busy === 'restart'} style={btn} onClick={restart}>
+                  {t('restartSession')}
+                </Button>
+              )}
+            </>
+          )}
+          {(isOpen || session.status === 'qr' || session.status === 'connecting') && (
+            <Button danger loading={busy === 'disconnect'} style={btn} onClick={() => disconnect(false)}>
+              {t('disconnect')}
+            </Button>
+          )}
+          {(isOpen || session.hasStoredSession) && (
+            <Popconfirm title={t('logoutConfirm')} okText={t('logoutNumber')} cancelText={t('cancel')}
+              placement="topRight" overlayStyle={{ maxWidth: 'calc(100vw - 32px)' }}
+              okButtonProps={{ style: { minHeight: 44 } }} cancelButtonProps={{ style: { minHeight: 44 } }}
+              onConfirm={() => disconnect(true)}>
+              <Button danger type={isOpen ? 'primary' : 'default'} loading={busy === 'logout'} style={btn}>
+                {t('logoutNumber')}
+              </Button>
+            </Popconfirm>
+          )}
+          <Button danger icon={<DeleteOutlined />} style={btn} onClick={confirmDelete}>
+            {t('delete')}
+          </Button>
+        </Space>
+      </Space>
+    </Card>
+  );
+}
+
+export function ConnectPage() {
+  const { t } = useLang();
+  const [sessions, setSessions] = useState<WaSession[]>([]);
+  const [usage, setUsage] = useState<{ used: number; limit: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [pollUntil, setPollUntil] = useState(0);
+  const [addOpen, setAddOpen] = useState(false);
+  const [addBusy, setAddBusy] = useState(false);
+  const [addForm] = Form.useForm();
+
+  const reload = useCallback(async () => {
     try {
-      await api.sessionDisconnect(logout);
-      message.success(logout ? t('loggedOutMsg') : t('disconnectedMsg'));
-      await refresh();
+      const res = await api.listSessions();
+      setSessions(res.sessions ?? []);
+      setUsage(res.usage ?? { used: (res.sessions ?? []).length, limit: 0 });
+      setError(null);
     } catch (err: any) { setError(err.message); }
-    finally { setBusy(false); }
+    finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { reload(); }, [reload]);
+
+  const needsPoll = sessions.some((s) => s.status === 'connecting' || s.status === 'qr')
+    || Date.now() < pollUntil;
+  useEffect(() => {
+    if (!needsPoll) return undefined;
+    const id = window.setInterval(reload, 3000);
+    return () => window.clearInterval(id);
+  }, [needsPoll, reload]);
+
+  const requestPoll = useCallback((ms: number) => {
+    setPollUntil((prev) => Math.max(prev, Date.now() + ms));
+  }, []);
+
+  const updateSession = useCallback((updated: WaSession) => {
+    setSessions((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)));
+  }, []);
+
+  const atLimit = usage !== null && usage.limit > 0 && usage.used >= usage.limit;
+
+  const submitAdd = async (values: { name?: string; externalId?: string }) => {
+    setAddBusy(true);
+    try {
+      await api.createSession(values.name?.trim() || undefined, values.externalId?.trim() || undefined);
+      message.success(t('sessionAdded'));
+      setAddOpen(false);
+      addForm.resetFields();
+      await reload();
+    } catch (err: any) { message.error(err.message); }
+    finally { setAddBusy(false); }
   };
 
   return (
     <>
-      <Title level={3}>{t('connectWhatsApp')}</Title>
-      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
-      <Card>
-        <Space direction="vertical" size="large" style={{ width: '100%' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, marginBottom: 8 }}>
+        <Title level={3} style={{ margin: 0, flex: '1 1 200px', minWidth: 0 }}>{t('whatsappSessions')}</Title>
+        <Button icon={<ReloadOutlined />} loading={loading} style={{ minHeight: 44 }}
+          onClick={() => { setLoading(true); reload(); }}>{t('refresh')}</Button>
+        <Button type="primary" icon={<PlusOutlined />} disabled={atLimit || loading}
+          style={{ minHeight: 44 }} onClick={() => setAddOpen(true)}>
+          {t('addSession')}
+        </Button>
+      </div>
+      <Paragraph type="secondary" style={{ marginBottom: 8 }}>{t('sessionsIntro')}</Paragraph>
+      {usage && (
+        <div style={{ marginBottom: 16, maxWidth: 480 }}>
           <Space wrap>
-            <Text strong>{t('statusLabel')}</Text>
-            {loading && !status ? <Spin size="small" />
-              : <StatusTag status={status?.status ?? 'closed'} />}
-            {status?.phone && <Text>{t('numberLabel', { phone: status.phone })}</Text>}
-            <Button icon={<ReloadOutlined />} loading={loading} disabled={busy}
-              onClick={() => { setLoading(true); refresh(); }}>{t('refresh')}</Button>
+            <Text strong>{t('sessionsUsage', { used: usage.used, limit: usage.limit })}</Text>
+            <Text type="secondary">{t('sessionsPlanLimit', { limit: usage.limit })}</Text>
           </Space>
+          <Progress percent={usage.limit > 0 ? Math.min(100, Math.round((usage.used / usage.limit) * 100)) : 0}
+            size="small" />
+        </div>
+      )}
+      {atLimit && (
+        <Alert type="warning" showIcon style={{ marginBottom: 16 }}
+          message={t('sessionLimitReached')}
+          action={<Link to="/app/plans">{t('viewPlansUpgrade')}</Link>} />
+      )}
+      {error && (
+        <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
+          action={<Button size="small" style={{ minHeight: 44 }} onClick={() => { setLoading(true); reload(); }}>{t('retry')}</Button>} />
+      )}
 
-          {status?.status === 'open' ? (
-            <>
-              <Alert type="success" showIcon
-                message={t('connectedAlert')} />
-              <Space wrap>
-                <Button danger loading={busy} onClick={() => disconnect(false)}>{t('disconnect')}</Button>
-                <Popconfirm title={t('logoutConfirm')} okText={t('logoutNumber')} cancelText={t('cancel')}
-                  placement="topRight" overlayStyle={{ maxWidth: 'calc(100vw - 32px)' }}
-                  onConfirm={() => disconnect(true)}>
-                  <Button danger type="primary" loading={busy}>{t('logoutNumber')}</Button>
-                </Popconfirm>
-              </Space>
-            </>
-          ) : (
-            <>
-            {status?.canRestart && (
-              <Alert type="info" showIcon message={t('restartSessionHint')}
-                description={(
-                  <Button type="primary" icon={<ReloadOutlined />} loading={busy}
-                    style={{ minHeight: 44, marginTop: 8 }} onClick={restart}>
-                    {busy ? t('restarting') : t('restartSession')}
-                  </Button>
-                )} />
-            )}
-            <Tabs
-              defaultActiveKey="qr"
-              items={[
-                {
-                  key: 'qr',
-                  label: t('qrTab'),
-                  children: (
-                    <Space direction="vertical" size="large" style={{ width: '100%' }}>
-                      <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-                        {t('qrHelp')}
-                      </Paragraph>
-                      {status?.qrDataUrl ? (
-                        <div style={{ textAlign: 'center' }}>
-                          <img src={status.qrDataUrl} alt={t('qrAlt')}
-                            style={{ width: 280, maxWidth: '100%', height: 'auto', border: '1px solid #f0f0f0', borderRadius: 8 }} />
-                          <Paragraph type="secondary">
-                            {status.qrExpiresAt
-                              ? t('qrExpiresAt', { date: formatDate(status.qrExpiresAt) })
-                              : t('qrExpiresSoon')}
-                          </Paragraph>
-                        </div>
-                      ) : status?.status === 'connecting' ? (
-                        <div style={{ textAlign: 'center', padding: 24 }}><Spin tip={t('preparingQr')} /></div>
-                      ) : null}
-                      <Button type="primary" size="large" loading={busy} disabled={loading && !status}
-                        style={{ minHeight: 44 }} onClick={connect}>
-                        {status?.qrDataUrl ? t('getNewQr') : t('connectWhatsApp')}
-                      </Button>
-                    </Space>
-                  ),
-                },
-                {
-                  key: 'pairing',
-                  label: t('pairingTab'),
-                  children: (
-                    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-                      <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-                        {t('pairingHelp')}
-                      </Paragraph>
-                      {pairError && <Alert type="error" showIcon message={pairError} />}
-                      <Space.Compact style={{ width: '100%', maxWidth: 480 }}>
-                        <Input
-                          size="large" inputMode="tel" autoComplete="tel"
-                          placeholder="919999999999"
-                          aria-label={t('pairNumberAria')}
-                          value={pairPhone}
-                          onChange={(e) => setPairPhone(e.target.value)}
-                          onPressEnter={getPairingCode}
-                          style={{ minHeight: 44, fontSize: 16 }}
-                        />
-                        <Button type="primary" size="large" loading={pairBusy}
-                          style={{ minHeight: 44 }} onClick={getPairingCode}>
-                          {t('getPairingCode')}
-                        </Button>
-                      </Space.Compact>
-                      <Text type="secondary">{t('exampleIndia')}</Text>
-                      {pairCode && (
-                        <div style={{ textAlign: 'center', padding: '16px 8px', border: '1px solid #f0f0f0', borderRadius: 8 }}>
-                          <div style={{ fontSize: 40, fontWeight: 700, letterSpacing: 4, color: '#5b00e6', overflowWrap: 'anywhere' }}>
-                            {pairCode}
-                          </div>
-                          <Paragraph type="secondary" style={{ marginBottom: 8 }}>
-                            {t('pairCodeHelp')}
-                          </Paragraph>
-                          <Button icon={<CopyOutlined />} size="large" style={{ minHeight: 44 }}
-                            onClick={copyPairCode}>
-                            {t('copyCode')}
-                          </Button>
-                        </div>
-                      )}
-                    </Space>
-                  ),
-                },
-              ]}
-            />
-            </>
-          )}
-        </Space>
-      </Card>
+      {loading && sessions.length === 0 ? (
+        <div style={{ textAlign: 'center', padding: 48 }}><Spin size="large" /></div>
+      ) : sessions.length === 0 && !error ? (
+        <Card>
+          <Empty description={(
+            <Space direction="vertical" size={4}>
+              <Text strong>{t('noSessions')}</Text>
+              <Text type="secondary">{t('noSessionsHint')}</Text>
+            </Space>
+          )}>
+            <Button type="primary" icon={<PlusOutlined />} disabled={atLimit}
+              style={{ minHeight: 44 }} onClick={() => setAddOpen(true)}>
+              {t('addFirstSession')}
+            </Button>
+          </Empty>
+        </Card>
+      ) : (
+        <Row gutter={[16, 16]}>
+          {sessions.map((session) => (
+            <Col key={session.id} xs={24} lg={12}>
+              <SessionCard session={session} onUpdate={updateSession}
+                onReload={reload} requestPoll={requestPoll} />
+            </Col>
+          ))}
+        </Row>
+      )}
+
+      <Modal open={addOpen} title={t('addSession')} footer={null}
+        onCancel={() => setAddOpen(false)} destroyOnClose
+        style={{ maxWidth: 'calc(100vw - 32px)' }}>
+        <Form form={addForm} layout="vertical" onFinish={submitAdd}>
+          <Form.Item name="name" label={t('sessionName')} extra={t('sessionNameHelp')}
+            rules={[{ max: 80 }]}>
+            <Input placeholder={t('sessionNamePlaceholder')} maxLength={80}
+              style={{ minHeight: 44, fontSize: 16 }} />
+          </Form.Item>
+          <Form.Item name="externalId" label={t('externalIdLabel')} extra={t('externalIdHelp')}
+            rules={[{ max: 128 }]}>
+            <Input placeholder={t('externalIdPlaceholder')} maxLength={128}
+              style={{ minHeight: 44, fontSize: 16 }} />
+          </Form.Item>
+          <Space wrap style={{ marginTop: 8 }}>
+            <Button type="primary" htmlType="submit" loading={addBusy} style={{ minHeight: 44 }}>
+              {t('createSession')}
+            </Button>
+            <Button style={{ minHeight: 44 }} onClick={() => setAddOpen(false)}>{t('cancel')}</Button>
+          </Space>
+        </Form>
+      </Modal>
     </>
   );
 }
@@ -416,17 +552,49 @@ export function ApiKeysPage() {
 }
 
 export function SendMessagePage() {
-  const { t, lang } = useLang();
+  const { t } = useLang();
+  const [form] = Form.useForm();
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notConnected, setNotConnected] = useState(false);
   const [busy, setBusy] = useState(false);
+  const sessions = useLoad(() => api.listSessions());
+  const list = sessions.data?.sessions ?? [];
+  const openSessions = list.filter((x) => x.status === 'open');
+
+  // Preselect the default session if connected, else the first connected one.
+  useEffect(() => {
+    if (!sessions.data) return;
+    const preferred = openSessions.find((x) => x.isDefault) ?? openSessions[0];
+    if (preferred && !form.getFieldValue('sessionId')) {
+      form.setFieldsValue({ sessionId: preferred.id });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions.data]);
+
+  const sessionLabel = (x: WaSession) => {
+    const name = x.name?.trim() || t('unnamedSession');
+    const parts = [name];
+    if (x.phone) parts.push(x.phone);
+    if (x.externalId) parts.push(x.externalId);
+    if (x.status !== 'open') parts.push(`(${t('sessionNotConnectedHint')})`);
+    return parts.join(' · ');
+  };
+
   return (
     <>
       <Title level={3}>{t('sendTest')}</Title>
       <Paragraph type="secondary">
         {t('sendHelp1')} <Link to="/app/connect">{t('sendHelpConnected')}</Link> {t('sendHelp2')}
       </Paragraph>
+      {sessions.error && (
+        <Alert type="error" showIcon message={sessions.error} style={{ marginBottom: 16 }}
+          action={<Button size="small" style={{ minHeight: 44 }} onClick={sessions.reload}>{t('retry')}</Button>} />
+      )}
+      {sessions.data && openSessions.length === 0 && (
+        <Alert type="warning" showIcon message={t('noConnectedSession')} style={{ marginBottom: 16 }}
+          action={<Link to="/app/connect">{t('connectNow')}</Link>} />
+      )}
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
         action={notConnected ? <Link to="/app/connect">{t('connectNow')}</Link> : undefined} />}
       {result && (
@@ -434,10 +602,10 @@ export function SendMessagePage() {
           action={<Link to="/app/messages">{t('viewMessages')}</Link>} />
       )}
       <Card style={{ maxWidth: 640 }}>
-        <Form layout="vertical" onFinish={async (values) => {
+        <Form form={form} layout="vertical" onFinish={async (values) => {
           setBusy(true); setError(null); setResult(null); setNotConnected(false);
           try {
-            const res = await api.sendMessage(values.to, values.text);
+            const res = await api.sendMessage(values.to, values.text, values.sessionId);
             setResult(t('messageQueued', { id: res.messageId }));
           } catch (err: any) {
             if (err.status === 409) {
@@ -447,12 +615,20 @@ export function SendMessagePage() {
           }
           finally { setBusy(false); }
         }}>
+          <Form.Item name="sessionId" label={t('sendFromSession')}
+            rules={[{ required: true, message: t('pleaseSelectSession') }]}>
+            <Select size="large" loading={sessions.loading} placeholder={t('selectSession')}
+              style={{ minHeight: 44 }} popupMatchSelectWidth={false}
+              options={list.map((x) => ({
+                value: x.id, label: sessionLabel(x), disabled: x.status !== 'open',
+              }))} />
+          </Form.Item>
           <Form.Item name="to" label={t('phoneWithCode')}
             rules={[
               { required: true, message: t('enterNumberExample') },
               { pattern: /^\+?[0-9]{7,15}$/, message: t('digitsOnlyExample') },
             ]}>
-            <Input placeholder="919999999999" inputMode="tel" autoComplete="tel" />
+            <Input placeholder="919999999999" inputMode="tel" autoComplete="tel" style={{ minHeight: 44 }} />
           </Form.Item>
           <Form.Item name="text" label={t('messageLabel')}
             rules={[{ required: true, message: t('writeMessage') }, { max: 4096 }]}>
@@ -463,7 +639,9 @@ export function SendMessagePage() {
               : Promise.reject(new Error(t('confirmOptIn'))) }]}>
             <Checkbox>{t('optedInCheckbox')}</Checkbox>
           </Form.Item>
-          <Button type="primary" htmlType="submit" loading={busy}>{t('sendMessage')}</Button>
+          <Button type="primary" htmlType="submit" loading={busy}
+            disabled={sessions.data !== null && openSessions.length === 0}
+            style={{ minHeight: 44 }}>{t('sendMessage')}</Button>
         </Form>
       </Card>
     </>
@@ -503,7 +681,7 @@ export function MessagesPage() {
             .map((s) => ({ value: s, label: t({ queued: 'stQueued', sending: 'stSending', sent: 'stSent', failed: 'stFailed', blocked: 'stBlocked' }[s] ?? s) }))} />
         <Button icon={<ReloadOutlined />} onClick={reload}>{t('refresh')}</Button>
       </Space>
-      <Table rowKey="id" loading={loading} dataSource={data?.messages ?? []} scroll={{ x: 820 }}
+      <Table rowKey="id" loading={loading} dataSource={data?.messages ?? []} scroll={{ x: 980 }}
         locale={{ emptyText: (
           <Empty description={status
             ? t('noStatusMessages', { status: t({ queued: 'stQueued', sending: 'stSending', sent: 'stSent', failed: 'stFailed', blocked: 'stBlocked' }[status] ?? status) })
@@ -518,6 +696,20 @@ export function MessagesPage() {
         }}
         columns={[
           { title: t('colTo'), dataIndex: 'recipient', width: 150 },
+          { title: t('colSession'), width: 180, render: (_: unknown, row: MessageRow) => {
+            const label = row.session_name || row.session_external_id;
+            if (!label && !row.session_id) return <Text type="secondary">—</Text>;
+            return (
+              <Space direction="vertical" size={0}>
+                <Text style={{ overflowWrap: 'anywhere' }}>{label ?? '—'}</Text>
+                {row.session_name && row.session_external_id && (
+                  <Text type="secondary" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
+                    {row.session_external_id}
+                  </Text>
+                )}
+              </Space>
+            );
+          } },
           { title: t('colMessage'), dataIndex: 'text', width: 320, ellipsis: true },
           { title: t('colStatus'), dataIndex: 'status', width: 110,
             render: (v: string) => <StatusTag status={v} /> },
@@ -624,19 +816,24 @@ export function WebhookPage() {
 }
 
 export function PlansPage() {
-  const { t, lang } = useLang();
+  const { t } = useLang();
   const plans = useLoad<{ plans: Plan[] }>(() => api.plans());
   const usage = useLoad<Usage>(() => api.usage());
+  const numbersLabel = (count?: number) => (count === undefined ? null
+    : count === 1 ? t('whatsappNumberOne') : t('whatsappNumbers', { count }));
   return (
     <>
       <Title level={3}>{t('plans')}</Title>
       {(plans.error || usage.error) && (
         <Alert type="error" showIcon message={plans.error ?? usage.error} style={{ marginBottom: 16 }}
-          action={<Button size="small" onClick={() => { plans.reload(); usage.reload(); }}>{t('retry')}</Button>} />
+          action={<Button size="small" style={{ minHeight: 44 }} onClick={() => { plans.reload(); usage.reload(); }}>{t('retry')}</Button>} />
       )}
       {usage.data && (
         <Alert type="info" showIcon style={{ marginBottom: 16 }}
-          message={t('onPlan', { plan: usage.data.plan, used: usage.data.usedThisMonth.toLocaleString('en-IN'), limit: usage.data.monthlyLimit.toLocaleString('en-IN') })} />
+          message={t('onPlan', { plan: usage.data.plan, used: usage.data.usedThisMonth.toLocaleString('en-IN'), limit: usage.data.monthlyLimit.toLocaleString('en-IN') })}
+          description={usage.data.sessions
+            ? t('sessionsUsage', { used: usage.data.sessions.used, limit: usage.data.sessions.limit })
+            : undefined} />
       )}
       {plans.loading && !plans.data && (
         <div style={{ textAlign: 'center', padding: 32 }}><Spin /></div>
@@ -644,8 +841,14 @@ export function PlansPage() {
       <Row gutter={[16, 16]}>
         {(plans.data?.plans ?? []).map((plan) => {
           const current = usage.data?.plan === plan.id;
+          const isCustom = Boolean(plan.is_custom) || plan.id === 'custom';
+          // On the custom plan, show the tenant's effective limits from usage.
+          const msgLimit = isCustom && current && usage.data
+            ? usage.data.monthlyLimit : plan.monthly_message_limit;
+          const sessionLimit = isCustom && current && usage.data?.sessions
+            ? usage.data.sessions.limit : plan.max_sessions;
           return (
-            <Col key={plan.id} xs={24} sm={12} lg={8}>
+            <Col key={plan.id} xs={24} sm={12} xl={6}>
               <Card loading={plans.loading} style={{
                 height: '100%', borderColor: current ? '#5b00e6' : undefined,
                 borderWidth: current ? 2 : 1,
@@ -655,16 +858,41 @@ export function PlansPage() {
                   {current && <Tag color="purple">{t('currentPlan')}</Tag>}
                 </Space>
                 <Title level={2} style={{ margin: '12px 0' }}>
-                  {plan.price_inr === 0 ? '₹0' : `₹${plan.price_inr.toLocaleString('en-IN')}`}
-                  <Text type="secondary" style={{ fontSize: 14 }}> {t('perMonth')}</Text>
+                  {isCustom ? t('customPlanPrice')
+                    : plan.price_inr === 0 ? '₹0' : `₹${plan.price_inr.toLocaleString('en-IN')}`}
+                  {!isCustom && <Text type="secondary" style={{ fontSize: 14 }}> {t('perMonth')}</Text>}
                 </Title>
-                <Paragraph>
-                  {plan.monthly_message_limit.toLocaleString('en-IN')} {t('messagesMonth')}
-                </Paragraph>
-                {current ? (
-                  <Button block disabled>{t('yourPlan')}</Button>
+                {isCustom ? (
+                  <>
+                    <Paragraph style={{ marginBottom: 4 }}>{t('customFeatureSessions')}</Paragraph>
+                    <Paragraph style={{ marginBottom: 4 }}>{t('customFeatureMessages')}</Paragraph>
+                    <Paragraph>{t('customFeatureSupport')}</Paragraph>
+                    {current && (
+                      <Paragraph>
+                        {msgLimit.toLocaleString('en-IN')} {t('messagesMonth')}
+                        {numbersLabel(sessionLimit) ? ` · ${numbersLabel(sessionLimit)}` : ''}
+                      </Paragraph>
+                    )}
+                    <Paragraph type="secondary">{t('customPlanNote')}</Paragraph>
+                  </>
                 ) : (
-                  <Button block type="primary" onClick={() =>
+                  <>
+                    <Paragraph style={{ marginBottom: 4 }}>
+                      {msgLimit.toLocaleString('en-IN')} {t('messagesMonth')}
+                    </Paragraph>
+                    {numbersLabel(sessionLimit) && (
+                      <Paragraph>{numbersLabel(sessionLimit)}</Paragraph>
+                    )}
+                  </>
+                )}
+                {current ? (
+                  <Button block disabled style={{ minHeight: 44 }}>{t('yourPlan')}</Button>
+                ) : isCustom ? (
+                  <Button block type="primary" href="mailto:88task@win777.sbs" style={{ minHeight: 44 }}>
+                    {t('talkToUs')}
+                  </Button>
+                ) : (
+                  <Button block type="primary" style={{ minHeight: 44 }} onClick={() =>
                     message.info(t('upgradeComingSoonMsg'))}>
                     {t('upgradeComingSoonBtn')}
                   </Button>

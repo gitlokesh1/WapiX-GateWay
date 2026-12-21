@@ -65,21 +65,37 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
     const tenants = (await db.all(
       `SELECT t.id, t.name, t.plan_id AS plan, t.disabled, t.created_at,
               t.middleware_preset,
+              t.custom_message_limit, t.custom_max_sessions,
               u.email AS owner_email, u.role AS owner_role,
               p.monthly_message_limit AS monthly_limit,
+              COALESCE(p.max_sessions, 1) AS plan_max_sessions,
+              COALESCE(p.is_custom, 0) AS is_custom,
+              -- Compat: session_status/session_phone describe the DEFAULT session.
               COALESCE(s.status, 'closed') AS session_status, s.phone AS session_phone,
+              (SELECT COUNT(*) FROM sessions sc WHERE sc.tenant_id = t.id)
+                AS session_count,
+              (SELECT COUNT(*) FROM sessions so
+                WHERE so.tenant_id = t.id AND so.status = 'open')
+                AS connected_sessions,
               COALESCE(mu.used, 0) AS used_this_month
        FROM tenants t
        JOIN users u ON u.id = t.user_id
        JOIN plans p ON p.id = t.plan_id
-       LEFT JOIN sessions s ON s.tenant_id = t.id
+       LEFT JOIN sessions s ON s.tenant_id = t.id AND s.is_default = 1
        LEFT JOIN (SELECT tenant_id, COUNT(*) AS used FROM messages
                     WHERE created_at >= ? AND status IN ('queued','sending','sent')
                     GROUP BY tenant_id) mu ON mu.tenant_id = t.id
        ${where}
        ORDER BY t.created_at DESC LIMIT ? OFFSET ?`,
       monthStartIso(), ...params, limit, offset,
-    )).map((t: any) => ({ ...t, disabled: Boolean(t.disabled) }));
+    )).map((t: any) => ({
+      ...t,
+      disabled: Boolean(t.disabled),
+      is_custom: Boolean(t.is_custom),
+      // Live sockets are the truth in this process; stored 'open' can be
+      // stale after a crash. Without a session manager, keep stored count.
+      connected_sessions: sessions ? sessions.liveOpenCount(t.id) : t.connected_sessions,
+    }));
     res.json({ tenants, pagination: { limit, offset, total } });
   }));
 
@@ -101,6 +117,46 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
     );
     if (!result.changes) throw new HttpError(404, 'Tenant not found');
     res.json({ ok: true, tenantId: req.params.id, disabled: parsed.data.disabled });
+  }));
+
+  // Custom-plan per-tenant limit overrides. Only take effect while the
+  // tenant is on the custom plan (see getEffectiveLimits); null clears an
+  // override back to the plan's base limit. Either field may be sent.
+  router.patch('/tenants/:id/custom-limits', asyncRoute(async (req, res) => {
+    const parsed = z.object({
+      customMessageLimit: z.number().int().positive().max(10_000_000).nullable().optional(),
+      customMaxSessions: z.number().int().positive().max(10_000).nullable().optional(),
+    }).strict()
+      .refine(
+        (v) => v.customMessageLimit !== undefined || v.customMaxSessions !== undefined,
+        { message: 'Provide customMessageLimit and/or customMaxSessions' },
+      )
+      .safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, 'customMessageLimit/customMaxSessions must be positive integers or null');
+    }
+    const tenant = await db.get('SELECT id FROM tenants WHERE id = ?', req.params.id);
+    if (!tenant) throw new HttpError(404, 'Tenant not found');
+    const sets: string[] = [];
+    const params: any[] = [];
+    if (parsed.data.customMessageLimit !== undefined) {
+      sets.push('custom_message_limit = ?');
+      params.push(parsed.data.customMessageLimit);
+    }
+    if (parsed.data.customMaxSessions !== undefined) {
+      sets.push('custom_max_sessions = ?');
+      params.push(parsed.data.customMaxSessions);
+    }
+    await db.run(`UPDATE tenants SET ${sets.join(', ')} WHERE id = ?`, ...params, req.params.id);
+    const row = await db.get(
+      'SELECT custom_message_limit, custom_max_sessions FROM tenants WHERE id = ?',
+      req.params.id,
+    );
+    res.json({
+      ok: true, tenantId: req.params.id,
+      customMessageLimit: row.custom_message_limit ?? null,
+      customMaxSessions: row.custom_max_sessions ?? null,
+    });
   }));
 
   // ---- Middleware Control -------------------------------------------------
@@ -157,9 +213,32 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
               COALESCE(s.status, 'closed') AS session_status, s.phone AS session_phone
        FROM tenants t
        JOIN users u ON u.id = t.user_id
-       LEFT JOIN sessions s ON s.tenant_id = t.id
+       -- Compat fields describe the DEFAULT session.
+       LEFT JOIN sessions s ON s.tenant_id = t.id AND s.is_default = 1
        ORDER BY t.created_at DESC LIMIT 200`,
     );
+    const sessionRows = tenants.length
+      ? await db.all(
+        `SELECT id, tenant_id, name, external_id, is_default, status, phone,
+                created_at, updated_at, last_connected_at
+         FROM sessions
+         WHERE tenant_id IN (${tenants.map(() => '?').join(',')})
+         ORDER BY is_default DESC, created_at, id`,
+        ...tenants.map((t: any) => t.id),
+      )
+      : [];
+    const sessionsByTenant = new Map<string, any[]>();
+    for (const row of sessionRows) {
+      const list = sessionsByTenant.get(row.tenant_id) ?? [];
+      list.push(row);
+      sessionsByTenant.set(row.tenant_id, list);
+    }
+    const emptyHealth = (storedStatus: string) => ({
+      live: false, status: storedStatus, paused: false,
+      risk: null, riskScore: null, riskReasons: [], recommendation: null,
+      warmUp: null, rateLimiter: null, messagesAllowed: null,
+      messagesBlocked: null, appliedConfig: null,
+    });
     res.json({
       customers: tenants.map((t: any) => ({
         tenantId: t.id,
@@ -167,20 +246,32 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
         ownerEmail: t.owner_email,
         plan: t.plan,
         middlewarePreset: t.middleware_preset ?? null,
+        // Compat: top-level fields describe the DEFAULT session.
         storedStatus: t.session_status,
         phone: t.session_phone ?? null,
         // Live antiban stats when the session is running in this process;
         // otherwise stored status only (stats fields null).
-        ...(sessions ? sessions.antibanHealth(t.id) : {
-          live: false, status: t.session_status, paused: false,
-          risk: null, riskScore: null, riskReasons: [], recommendation: null,
-          warmUp: null, rateLimiter: null, messagesAllowed: null,
-          messagesBlocked: null, appliedConfig: null,
-        }),
+        ...(sessions ? sessions.antibanHealth(t.id) : emptyHealth(t.session_status)),
+        // Every session of this tenant, default first, each with its own
+        // live antiban health.
+        sessions: (sessionsByTenant.get(t.id) ?? []).map((s: any) => ({
+          sessionId: s.id,
+          name: s.name,
+          externalId: s.external_id ?? null,
+          isDefault: Boolean(s.is_default),
+          storedStatus: s.status,
+          phone: s.phone ?? null,
+          createdAt: s.created_at,
+          updatedAt: s.updated_at,
+          lastConnectedAt: s.last_connected_at ?? null,
+          ...(sessions ? sessions.antibanHealthForSession(s.id) : emptyHealth(s.status)),
+        })),
       })),
     });
   }));
 
+  // Tenant-level pause/resume: applies to ALL live sessions of the tenant
+  // and reports count + sessionIds.
   const pauseResume = (paused: boolean) => asyncRoute(async (req, res) => {
     if (!sessions) throw new HttpError(503, 'Session manager unavailable');
     const tenant = await db.get('SELECT id FROM tenants WHERE id = ?', req.params.id);
@@ -194,6 +285,23 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
   });
   router.post('/middleware/tenants/:id/pause', pauseResume(true));
   router.post('/middleware/tenants/:id/resume', pauseResume(false));
+
+  // Per-session pause/resume.
+  const pauseResumeSession = (paused: boolean) => asyncRoute(async (req, res) => {
+    if (!sessions) throw new HttpError(503, 'Session manager unavailable');
+    const row = await db.get(
+      'SELECT id, tenant_id FROM sessions WHERE id = ?', req.params.sessionId,
+    );
+    if (!row) throw new HttpError(404, 'Session not found');
+    try {
+      res.json({ ok: true, ...sessions.setAntibanPausedForSession(req.params.sessionId, paused) });
+    } catch (err) {
+      if (err instanceof MiddlewareControlError) throw new HttpError(err.status, err.message);
+      throw err;
+    }
+  });
+  router.post('/middleware/sessions/:sessionId/pause', pauseResumeSession(true));
+  router.post('/middleware/sessions/:sessionId/resume', pauseResumeSession(false));
 
   // Per-customer preset override (null = global settings).
   router.patch('/middleware/tenants/:id/preset', asyncRoute(async (req, res) => {

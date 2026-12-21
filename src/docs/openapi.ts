@@ -64,6 +64,36 @@ export const openApiSpec: Record<string, unknown> = {
       '   and enter the code.',
       '3. Send with `POST /api/send-message` using the `x-api-key` header.',
       '',
+      '## Multiple WhatsApp sessions (numbers)',
+      '',
+      'One account can connect several WhatsApp numbers ("sessions"), up to its plan limit',
+      '(`max_sessions`: Free 1, Basic 5, Pro 25, Custom = as agreed). Every account has one',
+      '**default session**; the legacy endpoints (`/api/sessions/connect`, `/pairing-code`,',
+      '`/restart`, `/status`, `/disconnect`) and sends without a session selector use it, so',
+      'single-number integrations keep working unchanged.',
+      '',
+      'Platform example — one session per end user:',
+      '',
+      '```http',
+      'POST /api/sessions            { "name": "User 123", "externalId": "user_123" }  -> 201 { session }',
+      'POST /api/sessions/{id}/pairing-code  { "phone": "919999999999" }               -> { code, sessionId }',
+      'POST /api/send-message        { "to": "918888888888", "text": "hi",',
+      '                                "recipientOptIn": true, "externalId": "user_123" } -> 202 { messageId, sessionId }',
+      '```',
+      '',
+      '`externalId` is your own id for the session (unique per account, 409 on duplicate);',
+      'sends accept `sessionId` and/or `externalId` (both together must name the same session).',
+      'Deleting the default session promotes the oldest remaining session to default; deleting',
+      'the only session recreates a fresh empty default. Incoming-message webhooks include',
+      '`sessionId`, `externalId` and `sessionPhone` so you can route replies to the right user.',
+      '',
+      '## Plans & limits',
+      '',
+      'Plans cap both monthly messages and connected sessions (`GET /api/plans`, `GET /api/usage`).',
+      'The **Custom** plan is contact-sales (`is_custom: true`, `price_inr: 0` is a sentinel —',
+      'display "Custom", not ₹0); its effective limits are agreed per account and are what',
+      '`GET /api/usage` reports (`monthlyLimit`, `maxSessions`, `sessions: {used, limit}`).',
+      '',
       '## Authentication',
       '',
       '- `x-api-key: <key>` — for server-to-server calls (send, messages, sessions, usage).',
@@ -74,7 +104,7 @@ export const openApiSpec: Record<string, unknown> = {
       '',
       '- All `/api/*` routes: **120 requests/minute** per IP (429 when exceeded).',
       '- Auth routes (`/api/auth/*`): **10 requests/minute** per IP + email.',
-      '- Pairing codes: **1 per 30 seconds, 5 per hour** per account.',
+      '- Pairing codes: **1 per 30 seconds, 5 per hour** per session (50/hour per account).',
       '- Sends are also capped by your plan\'s monthly message limit (429 when exhausted) and by',
       '  WhatsApp-safe sending pace limits on the connected number.',
       '',
@@ -93,7 +123,8 @@ export const openApiSpec: Record<string, unknown> = {
       '',
       '```json',
       '{ "tenantId": "...", "event": "message.received",',
-      '  "data": { "from": "919999999999@s.whatsapp.net", "messageId": "...", "text": "hi" },',
+      '  "data": { "from": "919999999999@s.whatsapp.net", "messageId": "...", "text": "hi",',
+      '            "sessionId": "...", "externalId": "user_123", "sessionPhone": "917777777777" },',
       '  "sentAt": "2026-12-21T00:00:00.000Z" }',
       '```',
       '',
@@ -118,7 +149,7 @@ export const openApiSpec: Record<string, unknown> = {
     { name: 'Auth', description: 'Register, log in, current account.' },
     { name: 'Plans & usage', description: 'Public plans and your monthly usage.' },
     { name: 'API keys', description: 'Manage server-to-server API keys (JWT only).' },
-    { name: 'Sessions', description: 'Connect/disconnect your WhatsApp number (QR or pairing code).' },
+    { name: 'Sessions', description: 'Connect/disconnect WhatsApp numbers (sessions) via QR or pairing code. Legacy endpoints use the default session.' },
     { name: 'Messages', description: 'Send messages and inspect delivery status.' },
     { name: 'Webhooks', description: 'Configure the incoming-message webhook (JWT only).' },
   ],
@@ -190,7 +221,7 @@ export const openApiSpec: Record<string, unknown> = {
         summary: 'List plans (public)',
         security: [],
         responses: {
-          200: ok('Available plans: Free 100 msgs/₹0, Basic 5,000/₹499, Pro 50,000/₹1,999 per month.', {
+          200: ok('Available plans: Free 100 msgs/1 session/₹0, Basic 5,000/5/₹499, Pro 50,000/25/₹1,999 per month, Custom (contact sales, is_custom=true, price_inr 0 sentinel).', {
             type: 'object',
             required: ['plans'],
             properties: { plans: { type: 'array', items: ref('Plan') } },
@@ -261,11 +292,183 @@ export const openApiSpec: Record<string, unknown> = {
         },
       },
     },
+    '/api/sessions': {
+      post: {
+        tags: ['Sessions'],
+        summary: 'Create a WhatsApp session (number slot)',
+        description: [
+          'Creates an additional session up to your plan\'s `max_sessions` limit (the default',
+          'session counts). The session starts disconnected; connect it via',
+          '`POST /api/sessions/{id}/connect` (QR) or `/{id}/pairing-code`.',
+          '`externalId` is your own unique id for this session (e.g. your end-user id).',
+        ].join('\n'),
+        security: eitherAuth,
+        requestBody: body({
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            name: { type: 'string', maxLength: 80, example: 'User 123' },
+            externalId: { type: 'string', maxLength: 128, example: 'user_123' },
+          },
+        }, false),
+        responses: {
+          201: ok('Session created.', {
+            type: 'object', required: ['session'],
+            properties: { session: ref('Session') },
+          }),
+          400: badRequest,
+          401: unauthorized,
+          403: err('Account is disabled, or the plan session limit is reached (upgrade to add more numbers).'),
+          409: err('A session with this externalId already exists on your account.'),
+          429: tooMany,
+        },
+      },
+      get: {
+        tags: ['Sessions'],
+        summary: 'List your WhatsApp sessions',
+        description: 'All sessions, default first, with session usage against your plan limit.',
+        security: eitherAuth,
+        responses: {
+          200: ok('Your sessions.', {
+            type: 'object', required: ['sessions', 'usage'],
+            properties: {
+              sessions: { type: 'array', items: ref('Session') },
+              usage: {
+                type: 'object', required: ['used', 'limit'],
+                properties: {
+                  used: { type: 'integer', example: 2 },
+                  limit: { type: 'integer', example: 5 },
+                },
+              },
+            },
+          }),
+          401: unauthorized,
+          429: tooMany,
+        },
+      },
+    },
+    '/api/sessions/{id}': {
+      get: {
+        tags: ['Sessions'],
+        summary: 'Get one session',
+        security: eitherAuth,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          200: ok('The session.', {
+            type: 'object', required: ['session'],
+            properties: { session: ref('Session') },
+          }),
+          401: unauthorized,
+          404: err('No such session on your account.'),
+          429: tooMany,
+        },
+      },
+      delete: {
+        tags: ['Sessions'],
+        summary: 'Delete a session (logout + remove stored credentials)',
+        description: 'Logs the number out and deletes its stored credentials. Deleting the default session promotes the oldest remaining session to default; deleting the only session recreates a fresh empty default.',
+        security: eitherAuth,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          200: ok('Deleted.', {
+            type: 'object', required: ['ok'],
+            properties: {
+              ok: { type: 'boolean', const: true },
+              deletedSessionId: { type: 'string' },
+              defaultSessionId: { type: ['string', 'null'] },
+            },
+          }),
+          401: unauthorized,
+          404: err('No such session on your account.'),
+          429: tooMany,
+        },
+      },
+    },
+    '/api/sessions/{id}/connect': {
+      post: {
+        tags: ['Sessions'],
+        summary: 'Start connecting one session (QR flow)',
+        description: 'Starts (or resumes) this session. Poll `GET /api/sessions/{id}` for the QR code (`qrDataUrl`) to scan, until `status` is `open`. No request body.',
+        security: eitherAuth,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          200: ok('Session object.', ref('Session')),
+          401: unauthorized,
+          403: err('Account is disabled.'),
+          404: err('No such session on your account.'),
+          429: tooMany,
+        },
+      },
+    },
+    '/api/sessions/{id}/pairing-code': {
+      post: {
+        tags: ['Sessions'],
+        summary: 'Get a pairing code for one session',
+        description: 'Rate limit: 1 per 30 seconds, 5 per hour per session (50/hour per account).',
+        security: eitherAuth,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: body({
+          type: 'object',
+          additionalProperties: false,
+          required: ['phone'],
+          properties: {
+            phone: { type: 'string', example: '+91 99999 99999' },
+          },
+        }),
+        responses: {
+          200: ok('Pairing code; enter it promptly before it expires.', ref('PairingCodeResult')),
+          400: err('Invalid phone number (must include country code).'),
+          401: unauthorized,
+          403: err('Account is disabled.'),
+          404: err('No such session on your account.'),
+          409: err('This session is already connected.'),
+          429: err('Pairing-code rate limit exceeded.'),
+          503: err('WhatsApp session was not ready in time; retry shortly.'),
+        },
+      },
+    },
+    '/api/sessions/{id}/restart': {
+      post: {
+        tags: ['Sessions'],
+        summary: 'Reconnect one session from its saved credentials',
+        description: '409 if no saved session exists for it. No request body.',
+        security: eitherAuth,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          200: ok('Session object after restart was initiated.', ref('Session')),
+          401: unauthorized,
+          403: err('Account is disabled.'),
+          404: err('No such session on your account.'),
+          409: err('No saved WhatsApp session to restart.'),
+          429: tooMany,
+        },
+      },
+    },
+    '/api/sessions/{id}/disconnect': {
+      post: {
+        tags: ['Sessions'],
+        summary: 'Disconnect one session',
+        description: 'With `logout: true` its saved credentials are also deleted, so reconnecting requires a new QR scan or pairing code. Other sessions are unaffected.',
+        security: eitherAuth,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: body({
+          type: 'object',
+          additionalProperties: false,
+          properties: { logout: { type: 'boolean', default: false } },
+        }, false),
+        responses: {
+          200: ok('Disconnected.', ref('DisconnectResult')),
+          401: unauthorized,
+          404: err('No such session on your account.'),
+          429: tooMany,
+        },
+      },
+    },
     '/api/sessions/connect': {
       post: {
         tags: ['Sessions'],
-        summary: 'Start connecting WhatsApp (QR flow)',
-        description: 'Starts (or resumes) the WhatsApp session. Poll `GET /api/sessions/status` for the QR code (`qrDataUrl`) to scan, until `status` is `open`. No request body.',
+        summary: 'Start connecting WhatsApp (QR flow, default session)',
+        description: 'Legacy single-session endpoint: operates on your default session. Starts (or resumes) it; poll `GET /api/sessions/status` for the QR code (`qrDataUrl`) to scan, until `status` is `open`. No request body.',
         security: eitherAuth,
         responses: {
           200: ok('Session status.', ref('SessionStatus')),
@@ -278,11 +481,11 @@ export const openApiSpec: Record<string, unknown> = {
     '/api/sessions/pairing-code': {
       post: {
         tags: ['Sessions'],
-        summary: 'Get a pairing code (QR alternative)',
+        summary: 'Get a pairing code (QR alternative, default session)',
         description: [
           'Returns an 8-character code to enter on the phone:',
           '**WhatsApp > Settings > Linked devices > Link a device > Link with phone number instead**.',
-          'Rate limit: 1 request per 30 seconds, 5 per hour, per account.',
+          'Rate limit: 1 request per 30 seconds, 5 per hour per session (50/hour per account).',
         ].join('\n'),
         security: eitherAuth,
         requestBody: body({
@@ -298,15 +501,7 @@ export const openApiSpec: Record<string, unknown> = {
           },
         }),
         responses: {
-          200: ok('Pairing code; enter it promptly before it expires.', {
-            type: 'object',
-            required: ['code', 'phone', 'status'],
-            properties: {
-              code: { type: 'string', pattern: '^[A-Z0-9]{4}-[A-Z0-9]{4}$', example: 'ABCD-1234' },
-              phone: { type: 'string', description: 'Normalized digits-only number.', example: '919999999999' },
-              status: ref('SessionState'),
-            },
-          }),
+          200: ok('Pairing code; enter it promptly before it expires.', ref('PairingCodeResult')),
           400: err('Invalid phone number (must include country code).'),
           401: unauthorized,
           403: err('Account is disabled.'),
@@ -319,7 +514,7 @@ export const openApiSpec: Record<string, unknown> = {
     '/api/sessions/restart': {
       post: {
         tags: ['Sessions'],
-        summary: 'Reconnect from the saved session (no QR/pairing)',
+        summary: 'Reconnect the default session from saved credentials (no QR/pairing)',
         description: 'Restores the previously paired WhatsApp session from encrypted stored credentials. 409 if no saved session exists (pair again via QR or pairing code). No request body.',
         security: eitherAuth,
         responses: {
@@ -334,7 +529,7 @@ export const openApiSpec: Record<string, unknown> = {
     '/api/sessions/status': {
       get: {
         tags: ['Sessions'],
-        summary: 'WhatsApp session status',
+        summary: 'Default session status (legacy)',
         security: eitherAuth,
         responses: {
           200: ok('Current session status.', ref('SessionStatus')),
@@ -346,7 +541,7 @@ export const openApiSpec: Record<string, unknown> = {
     '/api/sessions/disconnect': {
       post: {
         tags: ['Sessions'],
-        summary: 'Disconnect WhatsApp',
+        summary: 'Disconnect the default session (legacy)',
         description: 'With `logout: true` the saved session is also deleted, so reconnecting requires a new QR scan or pairing code.',
         security: eitherAuth,
         requestBody: body({
@@ -357,11 +552,7 @@ export const openApiSpec: Record<string, unknown> = {
           },
         }, false),
         responses: {
-          200: ok('Disconnected.', {
-            type: 'object',
-            required: ['ok', 'status'],
-            properties: { ok: { type: 'boolean', const: true }, status: { type: 'string', const: 'closed' } },
-          }),
+          200: ok('Disconnected.', ref('DisconnectResult')),
           401: unauthorized,
           429: tooMany,
         },
@@ -375,6 +566,8 @@ export const openApiSpec: Record<string, unknown> = {
           'Queues a message to a recipient who has **opted in** (`recipientOptIn` must be the',
           'literal `true`). Returns 202 once queued; poll `GET /api/messages/{id}` for the final',
           'status. Sending pace is limited to WhatsApp-safe rates, so `sent` may lag `queued`.',
+          'Choose the sending number with `sessionId` and/or `externalId`; omit both to send',
+          'from your default session.',
         ].join('\n'),
         security: eitherAuth,
         parameters: [
@@ -402,6 +595,15 @@ export const openApiSpec: Record<string, unknown> = {
               const: true,
               description: 'Must be exactly `true`: you confirm the recipient opted in to messages from you.',
             },
+            sessionId: {
+              type: 'string',
+              description: 'Id of the session (number) to send from. Omit to use the default session.',
+            },
+            externalId: {
+              type: 'string',
+              example: 'user_123',
+              description: 'Your externalId for the session to send from. If both sessionId and externalId are given they must refer to the same session (else 400).',
+            },
           },
         }),
         responses: {
@@ -412,10 +614,11 @@ export const openApiSpec: Record<string, unknown> = {
               properties: { idempotentReplay: { type: 'boolean', const: true } },
             }],
           }),
-          400: err('Validation failed (bad number, empty/overlong text, missing opt-in, bad Idempotency-Key).'),
+          400: err('Validation failed (bad number, empty/overlong text, missing opt-in, bad Idempotency-Key, or sessionId/externalId naming different sessions).'),
           401: unauthorized,
           403: err('Account is disabled.'),
-          409: err('WhatsApp is not connected (`details.messageId` identifies the recorded message), or the Idempotency-Key was already used with a different payload.'),
+          404: err('No such session (sessionId/externalId) on your account.'),
+          409: err('The chosen WhatsApp session is not connected (`details.messageId` identifies the recorded message, `details.sessionId` the session), or the Idempotency-Key was already used with a different payload.'),
           429: err('Monthly plan limit reached, or rate limit exceeded.'),
         },
       },
@@ -550,11 +753,14 @@ export const openApiSpec: Record<string, unknown> = {
             event: { type: 'string', const: 'message.received' },
             data: {
               type: 'object',
-              required: ['from', 'messageId', 'text'],
+              required: ['from', 'messageId', 'text', 'sessionId', 'externalId', 'sessionPhone'],
               properties: {
                 from: { type: 'string', description: 'Sender WhatsApp JID.', example: '919999999999@s.whatsapp.net' },
                 messageId: { type: 'string' },
                 text: { type: ['string', 'null'], description: 'Message text, or null for non-text messages.' },
+                sessionId: { type: 'string', description: 'Session (number) that received the message.' },
+                externalId: { type: ['string', 'null'], description: 'Your externalId for that session, if set.', example: 'user_123' },
+                sessionPhone: { type: ['string', 'null'], description: 'The receiving WhatsApp number (digits), if known.' },
               },
             },
             sentAt: { type: 'string', format: 'date-time' },
@@ -660,22 +866,35 @@ export const openApiSpec: Record<string, unknown> = {
       },
       Plan: {
         type: 'object',
-        required: ['id', 'name', 'monthly_message_limit', 'price_inr'],
+        required: ['id', 'name', 'monthly_message_limit', 'price_inr', 'max_sessions', 'is_custom'],
         properties: {
           id: { type: 'string', example: 'free' },
           name: { type: 'string', example: 'Free' },
           monthly_message_limit: { type: 'integer', example: 100 },
-          price_inr: { type: 'integer', example: 0, description: 'Monthly price in Indian rupees.' },
+          price_inr: { type: 'integer', example: 0, description: 'Monthly price in Indian rupees. For the Custom plan (is_custom=1) 0 is a contact-sales sentinel: display "Custom", not ₹0.' },
+          max_sessions: { type: 'integer', example: 1, description: 'Maximum connected WhatsApp sessions (numbers), including the default session.' },
+          is_custom: { type: 'integer', enum: [0, 1], example: 0, description: '1 for the contact-sales Custom plan; effective limits are agreed per account (see Usage).' },
         },
       },
       Usage: {
         type: 'object',
-        required: ['plan', 'monthlyLimit', 'usedThisMonth', 'remaining'],
+        required: ['plan', 'monthlyLimit', 'usedThisMonth', 'remaining', 'maxSessions', 'sessions'],
         properties: {
           plan: { type: 'string', example: 'free' },
-          monthlyLimit: { type: 'integer', example: 100 },
+          monthlyLimit: { type: 'integer', example: 100, description: 'Effective monthly message limit (custom-plan override applied).' },
           usedThisMonth: { type: 'integer', example: 0 },
           remaining: { type: 'integer', example: 100 },
+          maxSessions: { type: 'integer', example: 1, description: 'Effective session limit (custom-plan override applied).' },
+          sessions: {
+            type: 'object', required: ['used', 'limit'],
+            properties: {
+              used: { type: 'integer', example: 1 },
+              limit: { type: 'integer', example: 1 },
+            },
+          },
+          isCustom: { type: 'boolean', example: false },
+          customMessageLimit: { type: ['integer', 'null'], description: 'Per-account override on the Custom plan, else null.' },
+          customMaxSessions: { type: ['integer', 'null'], description: 'Per-account override on the Custom plan, else null.' },
         },
       },
       ApiKeyCreated: {
@@ -706,14 +925,67 @@ export const openApiSpec: Record<string, unknown> = {
         enum: ['connecting', 'qr', 'open', 'closed'],
         description: '`open` means WhatsApp is connected and ready to send; `qr` means a QR code is waiting to be scanned.',
       },
-      SessionStatus: {
+      Session: {
         type: 'object',
         required: [
-          'tenantId', 'status', 'phone', 'qrDataUrl', 'qrExpiresAt', 'antibanStats',
-          'updatedAt', 'hasStoredSession', 'canRestart', 'lastConnectedAt',
+          'id', 'tenantId', 'name', 'externalId', 'isDefault', 'status', 'phone',
+          'qrDataUrl', 'qrExpiresAt', 'hasStoredSession', 'canRestart',
+          'lastConnectedAt', 'createdAt', 'updatedAt',
         ],
         properties: {
+          id: { type: 'string', description: 'Session id (use as sessionId when sending).' },
           tenantId: { type: 'string' },
+          name: { type: 'string', example: 'User 123' },
+          externalId: { type: ['string', 'null'], example: 'user_123', description: 'Your own id for this session, if set.' },
+          isDefault: { type: 'boolean', description: 'The default session used by legacy endpoints and selector-less sends.' },
+          status: ref('SessionState'),
+          phone: { type: ['string', 'null'], description: 'Connected WhatsApp number (digits), if known.' },
+          qrDataUrl: { type: ['string', 'null'], description: 'QR code as a data URL while `status` is `qr`, else null.' },
+          qrExpiresAt: { type: ['string', 'null'], format: 'date-time' },
+          hasStoredSession: { type: 'boolean', description: 'Saved (paired) credentials exist for restart.' },
+          canRestart: { type: 'boolean', description: 'Whether restart can restore this session without pairing.' },
+          lastConnectedAt: { type: ['string', 'null'], format: 'date-time' },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      PairingCodeResult: {
+        type: 'object',
+        required: ['code', 'phone', 'status', 'sessionId'],
+        properties: {
+          code: { type: 'string', pattern: '^[A-Z0-9]{4}-[A-Z0-9]{4}$', example: 'ABCD-1234' },
+          phone: { type: 'string', description: 'Normalized digits-only number.', example: '919999999999' },
+          status: ref('SessionState'),
+          sessionId: { type: 'string' },
+          id: { type: 'string', description: 'Same as sessionId.' },
+        },
+      },
+      DisconnectResult: {
+        type: 'object',
+        required: ['ok', 'status', 'sessionId'],
+        properties: {
+          ok: { type: 'boolean', const: true },
+          status: { type: 'string', const: 'closed' },
+          sessionId: { type: 'string' },
+          id: { type: 'string', description: 'Same as sessionId.' },
+        },
+      },
+      SessionStatus: {
+        type: 'object',
+        description: 'Legacy default-session status: the Session fields plus sessionId and antibanStats.',
+        required: [
+          'id', 'tenantId', 'name', 'externalId', 'isDefault', 'status', 'phone',
+          'qrDataUrl', 'qrExpiresAt', 'antibanStats', 'hasStoredSession',
+          'canRestart', 'lastConnectedAt', 'createdAt', 'updatedAt', 'sessionId',
+        ],
+        properties: {
+          id: { type: 'string' },
+          sessionId: { type: 'string', description: 'Same as id.' },
+          tenantId: { type: 'string' },
+          name: { type: 'string' },
+          externalId: { type: ['string', 'null'] },
+          isDefault: { type: 'boolean' },
+          createdAt: { type: 'string', format: 'date-time' },
           status: ref('SessionState'),
           phone: { type: ['string', 'null'], description: 'Connected WhatsApp number (digits), if known.' },
           qrDataUrl: { type: ['string', 'null'], description: 'QR code as a data URL while `status` is `qr`, else null.' },
@@ -731,21 +1003,26 @@ export const openApiSpec: Record<string, unknown> = {
       },
       SendResult: {
         type: 'object',
-        required: ['ok', 'messageId', 'status'],
+        required: ['ok', 'messageId', 'status', 'sessionId'],
         properties: {
           ok: { type: 'boolean', const: true },
           messageId: { type: 'string' },
           status: { type: 'string', const: 'queued' },
+          sessionId: { type: 'string', description: 'Session (number) the message was queued on.' },
         },
       },
       Message: {
         type: 'object',
         required: [
-          'id', 'recipient', 'text', 'status', 'provider_message_id',
+          'id', 'session_id', 'session_name', 'session_external_id', 'recipient',
+          'text', 'status', 'provider_message_id',
           'error', 'attempts', 'created_at', 'updated_at',
         ],
         properties: {
           id: { type: 'string' },
+          session_id: { type: ['string', 'null'], description: 'Sending session; null for messages sent before multi-session.' },
+          session_name: { type: ['string', 'null'], description: 'Sending session name; null if the session was deleted.' },
+          session_external_id: { type: ['string', 'null'], description: 'Sending session externalId, if set.' },
           recipient: { type: 'string', description: 'Normalized digits-only recipient number.' },
           text: { type: 'string' },
           status: { type: 'string', enum: ['queued', 'sending', 'sent', 'failed', 'blocked'] },

@@ -101,6 +101,7 @@ export function TermsPage() {
       <ul>
         <li>Plans are priced in Indian Rupees (INR) and include a monthly message limit shown on the pricing page. Messages beyond your plan limit will not be sent until the next cycle or an upgrade.</li>
         <li>Online payment is not yet enabled; upgrades are currently arranged manually. Prices and limits may change with reasonable notice on the website.</li>
+        <li>The <strong>Custom plan</strong> has no fixed published price: its message limit, WhatsApp session (number) limit and price are agreed with you in writing by email (write to <a href="mailto:88task@win777.sbs">88task@win777.sbs</a>) before activation. The limits shown in your dashboard are the agreed limits.</li>
         <li>Refunds are handled under our <Link to="/refund">Refund Policy</Link>.</li>
       </ul>
 
@@ -211,6 +212,9 @@ export function RefundPage() {
       <p>
         Online payment is not yet enabled on WapiX; paid upgrades are currently arranged manually.
         When online payments launch, this policy will be updated with the payment provider’s details.
+        For the Custom plan, the price and limits (messages and WhatsApp sessions) are agreed in
+        writing by email before activation, and refunds for a Custom plan follow the same rules
+        below based on that agreed price and period.
       </p>
 
       <h2>2. When you can get a refund</h2>

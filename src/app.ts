@@ -7,19 +7,25 @@ import { adminRoutes } from './modules/admin/admin.routes.js';
 import { apiKeyRoutes } from './modules/api-keys/api-keys.routes.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { messageRoutes } from './modules/messages/messages.routes.js';
-import { SessionManager } from './modules/sessions/session-manager.js';
+import { SessionManager, type SessionManagerDeps } from './modules/sessions/session-manager.js';
 import { sessionRoutes } from './modules/sessions/sessions.routes.js';
 import { tenantRoutes } from './modules/tenants/tenants.routes.js';
 import { openApiSpec } from './docs/openapi.js';
 import { WebhookService } from './modules/webhooks/webhook-service.js';
 import { MessageQueue } from './queue/message-queue.js';
 
-export function createApp(config: Config, opts: { pgPool?: any } = {}) {
+export function createApp(
+  config: Config,
+  opts: { pgPool?: any; sessionDeps?: SessionManagerDeps } = {},
+) {
   const logger = pino({ level: config.LOG_LEVEL });
   const db = new Database({ databaseUrl: config.databaseUrl, databasePath: config.databasePath, pgPool: opts.pgPool });
   const webhooks = new WebhookService(db, config.NODE_ENV);
-  const sessions = new SessionManager(config, db, webhooks);
-  const queue = new MessageQueue(db, (tenantId, to, text) => sessions.sendText(tenantId, to, text));
+  // sessionDeps is a test seam (mock sockets); production uses real Baileys.
+  const sessions = new SessionManager(config, db, webhooks, undefined, opts.sessionDeps ?? {});
+  const queue = new MessageQueue(
+    db, (_tenantId, sessionId, to, text) => sessions.sendTextViaSession(sessionId, to, text),
+  );
 
   const app = express();
   app.disable('x-powered-by');

@@ -31,14 +31,16 @@ src/
 │   ├── auth/auth.routes.ts       register / login / me
 │   ├── tenants/tenants.routes.ts plans, usage, webhook settings
 │   ├── api-keys/api-keys.routes.ts create (shown once) / list / revoke
-│   ├── sessions/session-manager.ts per-tenant Baileys + wrapSocket, QR, reconnect, restore
-│   ├── sessions/sessions.routes.ts connect / status / disconnect
+│   ├── sessions/session-manager.ts multi-session Baileys + wrapSocket, QR/pairing, reconnect, restore
+│   ├── sessions/session-store.ts   session rows + lazy default session
+│   ├── sessions/auth-state.ts      per-session encrypted DB auth state (legacy-AAD fallback)
+│   ├── sessions/sessions.routes.ts session CRUD + per-session/legacy connect/status/disconnect
 │   ├── messages/messages.routes.ts send (opt-in, plan limit), list, get
 │   └── webhooks/webhook-service.ts signed webhook delivery + retry + log
-├── queue/message-queue.ts        per-tenant queue, concurrency 1, retry x3
+├── queue/message-queue.ts        per-session queue, concurrency 1 per session, retry x3
 ├── app.ts                        Express app wiring, /health, /ready
 └── server.ts                     entrypoint + session restore on boot
-tests/backend.test.ts             node:test suite
+tests/                            backend + multi-session + postgres (PGlite) node:test suites
 fork/baileys/                     local Baileys fork (unmodified)
 data/                             middleware state files (+ local SQLite DB in dev) (gitignored)
 ```
@@ -85,10 +87,10 @@ curl -X POST localhost:3000/api/sessions/restart -H 'x-api-key: <API_KEY>'
 
 # 3b) Or connect with a pairing code instead of QR (dashboard: Connect > Pairing Code tab)
 #     Customer enters the code in WhatsApp > Settings > Linked devices > Link a device
-#     > "Link with phone number instead". Rate-limited: 1 code / 30s, max 5/hour per tenant.
+#     > "Link with phone number instead". Rate-limited: 1 code / 30s, max 5/hour per session (50/hour per account).
 curl -X POST localhost:3000/api/sessions/pairing-code -H 'content-type: application/json' \
   -H 'x-api-key: <API_KEY>' -d '{"phone":"919999999999"}'
-# -> { code: "ABCD-1234", phone: "919999999999", status: "qr" }  (409 if already connected)
+# -> { code: "ABCD-1234", phone: "919999999999", status: "qr", sessionId }  (409 if already connected)
 
 # 4) Set webhook (dashboard JWT)
 curl -X PUT localhost:3000/api/tenant/webhook -H 'content-type: application/json' \
@@ -98,15 +100,106 @@ curl -X PUT localhost:3000/api/tenant/webhook -H 'content-type: application/json
 curl -X POST localhost:3000/api/send-message -H 'content-type: application/json' \
   -H 'x-api-key: <API_KEY>' -H 'idempotency-key: order-12345' \
   -d '{"to":"919999999999","text":"Hello!","recipientOptIn":true}'
-# -> 202 { messageId, status: "queued" }  (409 if WhatsApp not connected)
+# -> 202 { messageId, status: "queued", sessionId }  (409 if WhatsApp not connected)
 
 # 6) Usage / messages
 curl localhost:3000/api/usage -H 'x-api-key: <API_KEY>'
 curl localhost:3000/api/messages -H 'x-api-key: <API_KEY>'
 ```
 
-Plans (seeded): free = 100 msgs/month, basic = 5,000, pro = 50,000.
-Monthly limit is enforced on send. Payment/billing is **not** integrated yet.
+Plans (seeded): free = 100 msgs/month + 1 session, basic = 5,000 + 5 sessions,
+pro = 50,000 + 25 sessions, custom = contact sales (see below).
+Monthly message limit is enforced on send; session limit on session create.
+Payment/billing is **not** integrated yet.
+
+## Multi-session API (multiple WhatsApp numbers per account)
+
+Every tenant has one **default session** (created at register; existing
+tenants get theirs lazily on first session/send/status call, and the
+pre-multi-session database row + stored credentials migrate onto it).
+The legacy endpoints (`POST /api/sessions/connect|pairing-code|restart|disconnect`,
+`GET /api/sessions/status`) and sends without a selector use the default
+session, so single-number integrations are unchanged.
+
+```http
+POST   /api/sessions                 { "name"?, "externalId"? }  -> 201 { session }
+GET    /api/sessions                                             -> { sessions, usage: { used, limit } }
+GET    /api/sessions/:id                                         -> { session }   (cross-tenant: 404)
+DELETE /api/sessions/:id                                         -> { ok: true }  (logout + delete auth + row)
+POST   /api/sessions/:id/connect                                 -> Session object (QR in qrDataUrl)
+POST   /api/sessions/:id/pairing-code { "phone" }                -> { code, phone, status, sessionId }
+POST   /api/sessions/:id/restart                                 -> Session object
+POST   /api/sessions/:id/disconnect  { "logout"? }               -> { ok: true, status: "closed", sessionId }
+```
+
+Session object: `{ id, tenantId, name, externalId, isDefault, status, phone,
+qrDataUrl, qrExpiresAt, hasStoredSession, canRestart, lastConnectedAt,
+createdAt, updatedAt }` (list is default-first).
+
+- **Plan limit:** creating beyond `max_sessions` (default counts) -> `403`
+  with an upgrade message. `externalId` is the platform's own id for the
+  number/user (unique per tenant; duplicate -> `409`).
+- **Delete semantics:** deleting the default promotes the oldest remaining
+  session to default; deleting the only session recreates a fresh empty
+  default, so the legacy API always has a target.
+- **Send routing:** `POST /api/send-message` accepts `sessionId` and/or
+  `externalId` (both must name the same session, else `400`; unknown or
+  another tenant's -> `404`; chosen session not connected -> `409` with the
+  failed message recorded against that session). Response `202` includes
+  `sessionId`; the queue sends through that session (concurrency 1 per
+  session). Idempotency hashing binds the resolved session.
+  `GET /api/messages` rows include `session_id`, `session_name`,
+  `session_external_id` (null for pre-multi-session messages).
+- **Webhooks:** `message.received` data adds `sessionId`, `externalId`,
+  `sessionPhone` (existing `from`/`messageId`/`text` unchanged).
+- **Per-session state:** stored credentials are encrypted per session
+  (AAD binds tenant+session+key; pre-migration rows decrypt via the legacy
+  AAD once and are rewritten), the antiban persist file is per session
+  (`DATA_DIR/sessions/<tenantId>/<sessionId>/antiban-state.json`; the
+  default session inherits the old per-tenant file on first start), pairing
+  rate limits are per session (1/30s, 5/hour; 50/hour per tenant), and
+  admin pause/resume exists per session and per tenant (all live sessions).
+  Middleware code/defaults are untouched — only supported `wrapSocket`
+  config is supplied, as before.
+- **Disabled tenants** cannot create/connect/pair/restart/send (`403`);
+  list/get/status/delete still work.
+
+Platform example (one session per end user):
+
+```bash
+curl -X POST localhost:3000/api/sessions -H 'x-api-key: <API_KEY>' \
+  -H 'content-type: application/json' -d '{"name":"User 123","externalId":"user_123"}'
+curl -X POST localhost:3000/api/sessions/<SESSION_ID>/pairing-code -H 'x-api-key: <API_KEY>' \
+  -H 'content-type: application/json' -d '{"phone":"919999999999"}'
+curl -X POST localhost:3000/api/send-message -H 'x-api-key: <API_KEY>' \
+  -H 'content-type: application/json' \
+  -d '{"to":"918888888888","text":"hi","recipientOptIn":true,"externalId":"user_123"}'
+```
+
+### Custom plan (contact sales)
+
+Plan `custom` (`is_custom = 1`, `price_inr = 0` sentinel — display
+"Custom", not ₹0) has generous base limits (500,000 msgs/month, 500
+sessions). Admins set per-tenant overrides
+(`PATCH /api/admin/tenants/:id/custom-limits`
+`{ "customMessageLimit": number|null, "customMaxSessions": number|null }`);
+while the tenant is on the custom plan, non-null overrides replace the base
+limits everywhere (send limit, session-create limit, `GET /api/usage`,
+which also returns `sessions: {used, limit}`, `maxSessions` and the
+overrides). Overrides are ignored on non-custom plans, so downgrading
+really downgrades. `GET /api/plans` includes `max_sessions` and `is_custom`
+for every plan.
+
+### Single-server ceiling (honest note)
+
+All live sockets, the send queue and rate limits are in-process: **one
+server instance** can hold every session, and that is the current design
+(keep 1 Render instance). Each connected number costs a socket + middleware
+state, so total sessions across all tenants are bounded by one machine's
+memory/CPU and by WhatsApp's tolerance for many linked devices from one IP.
+Boot restore reconnects previously-active sessions with concurrency 3.
+Scaling beyond one box needs session sharding (sticky tenant->instance
+routing or a session-owner service) plus Redis/BullMQ — not built yet.
 
 Webhook signature: header `x-gateway-signature: sha256=HMAC_SHA256(webhookSecret, rawBody)`.
 
@@ -238,16 +331,19 @@ land on `/admin` after login. Existing accounts are promoted on next login.
 
 ```http
 GET   /api/admin/stats
-GET   /api/admin/tenants?limit=100&offset=0&search=
-PATCH /api/admin/tenants/:id/plan      { "plan": "basic" }
+GET   /api/admin/tenants?limit=100&offset=0&search=   # + session_count, connected_sessions, custom_* overrides
+PATCH /api/admin/tenants/:id/plan      { "plan": "basic" | "custom" | ... }
 PATCH /api/admin/tenants/:id/disabled  { "disabled": true }
+PATCH /api/admin/tenants/:id/custom-limits { "customMessageLimit": n|null, "customMaxSessions": n|null }
 GET   /api/admin/middleware            # settings + defaults + preset summaries
 PUT   /api/admin/middleware            # full settings (strict validation)
 PATCH /api/admin/middleware            # partial settings
 POST  /api/admin/middleware/reset      # back to defaults
-GET   /api/admin/middleware/health     # per-customer live antiban stats
-POST  /api/admin/middleware/tenants/:id/pause   # runtime pause (409 if not live)
+GET   /api/admin/middleware/health     # per-customer health; top-level = default session, sessions[] = each session
+POST  /api/admin/middleware/tenants/:id/pause   # pause ALL live sessions of tenant (409 if none live)
 POST  /api/admin/middleware/tenants/:id/resume
+POST  /api/admin/middleware/sessions/:sessionId/pause   # pause one session
+POST  /api/admin/middleware/sessions/:sessionId/resume
 PATCH /api/admin/middleware/tenants/:id/preset  { "preset": "conservative" | null }
 ```
 

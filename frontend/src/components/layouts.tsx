@@ -37,7 +37,7 @@ function Shell({ admin, children }: { admin?: boolean; children: React.ReactNode
 
   const customerItems = [
     { key: '/app', icon: <DashboardOutlined />, label: <Link to="/app">{t('overview')}</Link> },
-    { key: '/app/connect', icon: <QrcodeOutlined />, label: <Link to="/app/connect">{t('connectWhatsApp')}</Link> },
+    { key: '/app/connect', icon: <QrcodeOutlined />, label: <Link to="/app/connect">{t('whatsappSessions')}</Link> },
     { key: '/app/api-keys', icon: <KeyOutlined />, label: <Link to="/app/api-keys">{t('apiKeys')}</Link> },
     { key: '/app/send', icon: <SendOutlined />, label: <Link to="/app/send">{t('sendMessage')}</Link> },
     { key: '/app/messages', icon: <MessageOutlined />, label: <Link to="/app/messages">{t('messages')}</Link> },

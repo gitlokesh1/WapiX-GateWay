@@ -7,19 +7,50 @@ import makeWASocket, { DisconnectReason } from '@whiskeysockets/baileys';
 import { wrapSocket } from 'baileys-antiban';
 import type { Config } from '../../config/env.js';
 import type { Database } from '../../db/database.js';
-import { nowIso } from '../../lib/crypto.js';
+import { newId, nowIso } from '../../lib/crypto.js';
+import { getEffectiveLimits } from '../../lib/plan-limits.js';
 import { AuthStateStore, type DbAuthState } from './auth-state.js';
+import {
+  ensureDefaultSessionRow, getSessionRow, getSessionRowByExternalId,
+  listSessionRows, type SessionRow,
+} from './session-store.js';
 import type { WebhookService } from '../webhooks/webhook-service.js';
 import {
   buildWrapArgs, effectiveSettings, loadMiddlewareSettings,
   type MiddlewareSettings,
 } from '../middleware/settings.js';
 
+export type { SessionRow };
+
 export type SessionStatus = 'connecting' | 'qr' | 'open' | 'closed';
-type Session = {
+
+/** The public Session object (API contract). */
+export interface SessionObject {
+  id: string;
   tenantId: string;
+  name: string;
+  externalId: string | null;
+  isDefault: boolean;
+  status: SessionStatus;
+  phone: string | null;
+  qrDataUrl: string | null;
+  qrExpiresAt: string | null;
+  hasStoredSession: boolean;
+  canRestart: boolean;
+  lastConnectedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+type LiveSession = {
+  id: string;
+  tenantId: string;
+  name: string;
+  externalId: string | null;
+  isDefault: boolean;
   sock: any;
   status: SessionStatus;
+  phone?: string | null;
   registered?: boolean;
   qrDataUrl?: string;
   qrExpiresAt?: number;
@@ -33,7 +64,8 @@ const QR_TTL_MS = 60_000;
 const MAX_RECONNECT_ATTEMPTS = 10;
 const PAIRING_WAIT_MS = 20_000;
 const PAIRING_MIN_INTERVAL_MS = 30_000;
-const PAIRING_MAX_PER_HOUR = 5;
+const PAIRING_MAX_PER_HOUR = 5; // per session
+const PAIRING_MAX_PER_HOUR_TENANT = 50; // across all of a tenant's sessions
 
 export class PairingCodeError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -47,7 +79,16 @@ export class MiddlewareControlError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
+/** Session CRUD / selector errors carrying an HTTP status for routes. */
+export class SessionError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
 type WrapSocketFn = (sock: any, config: any, warmUpState: any, wrapOptions: any) => any;
+export type SessionManagerDeps = {
+  wrapSocketFn?: WrapSocketFn;
+  makeSocketFn?: (opts: any) => any;
+};
 
 export function formatPairingCode(code: string): string {
   const clean = code.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
@@ -63,13 +104,27 @@ export function describeSendError(err: unknown): string {
   return message;
 }
 
+function phoneFromJid(jid: unknown): string | null {
+  if (typeof jid !== 'string' || !jid) return null;
+  return jid.split(':')[0]?.split('@')[0] || null;
+}
+
+/**
+ * Owns every live WhatsApp socket, keyed by session id. A tenant may have
+ * many sessions (plan-limited); exactly one is the default, and the legacy
+ * single-session endpoints operate on that default. Middleware behaviour
+ * is untouched: each session is wrapped with the same supported
+ * wrapSocket config as before, only the antiban persist path is now
+ * per-session (DATA_DIR/sessions/<tenantId>/<sessionId>/antiban-state.json).
+ */
 export class SessionManager {
-  private sessions = new Map<string, Session>();
-  private starting = new Map<string, Promise<Session>>();
+  private sessions = new Map<string, LiveSession>();
+  private starting = new Map<string, Promise<LiveSession>>();
   private shuttingDown = false;
-  private pairingAttempts = new Map<string, number[]>();
+  private pairingAttempts = new Map<string, number[]>(); // per session id
+  private pairingAttemptsTenant = new Map<string, number[]>(); // per tenant id
   private settingsCache: { value: MiddlewareSettings; at: number } | null = null;
-  private adminPaused = new Set<string>();
+  private adminPaused = new Set<string>(); // session ids
   private wrapSocketFn: WrapSocketFn;
   private makeSocketFn: (opts: any) => any;
   private authStore: AuthStateStore;
@@ -79,7 +134,7 @@ export class SessionManager {
     private db: Database,
     private webhooks: WebhookService,
     private pairingWaitMs = PAIRING_WAIT_MS,
-    deps: { wrapSocketFn?: WrapSocketFn; makeSocketFn?: (opts: any) => any } = {},
+    deps: SessionManagerDeps = {},
   ) {
     this.wrapSocketFn = deps.wrapSocketFn ?? (wrapSocket as unknown as WrapSocketFn);
     this.makeSocketFn = deps.makeSocketFn ?? ((opts: any) => makeWASocket(opts));
@@ -103,9 +158,254 @@ export class SessionManager {
     return effectiveSettings(this.settingsCache.value, tenant?.middleware_preset ?? null);
   }
 
-  /** Live antiban health for the admin panel (null stats when not live). */
-  antibanHealth(tenantId: string) {
-    const live = this.sessions.get(tenantId);
+  // ---- session rows ----------------------------------------------------
+
+  ensureDefaultSession(tenantId: string): Promise<SessionRow> {
+    return ensureDefaultSessionRow(this.db, tenantId);
+  }
+
+  listSessionRows(tenantId: string): Promise<SessionRow[]> {
+    return listSessionRows(this.db, tenantId);
+  }
+
+  getSessionRow(tenantId: string, sessionId: string): Promise<SessionRow | null> {
+    return getSessionRow(this.db, tenantId, sessionId);
+  }
+
+  /**
+   * Resolve a send/API session selector to a row of this tenant.
+   * Neither selector -> default session. Both present must name the same
+   * session (400). Unknown or another tenant's session -> 404.
+   */
+  async resolveSession(
+    tenantId: string,
+    selector: { sessionId?: string | null; externalId?: string | null },
+  ): Promise<SessionRow> {
+    const { sessionId, externalId } = selector;
+    if (!sessionId && !externalId) return this.ensureDefaultSession(tenantId);
+    const byId = sessionId ? await getSessionRow(this.db, tenantId, sessionId) : null;
+    if (sessionId && !byId) throw new SessionError(404, 'Session not found');
+    const byExternal = externalId
+      ? await getSessionRowByExternalId(this.db, tenantId, externalId) : null;
+    if (externalId && !byExternal) throw new SessionError(404, 'Session not found');
+    if (byId && byExternal && byId.id !== byExternal.id) {
+      throw new SessionError(400, 'sessionId and externalId refer to different sessions');
+    }
+    return (byId ?? byExternal)!;
+  }
+
+  /**
+   * Create a session row (not connected yet). Enforces the plan's
+   * max_sessions (custom-plan override aware) and per-tenant externalId
+   * uniqueness inside a per-tenant serialized transaction.
+   */
+  async createSession(
+    tenantId: string,
+    input: { name?: string | null; externalId?: string | null },
+  ): Promise<SessionRow> {
+    // The default session counts toward the limit, so make sure it exists
+    // before counting (a Free tenant's first create is already over).
+    await this.ensureDefaultSession(tenantId);
+    const externalId = input.externalId?.trim() || null;
+    return this.db.transaction(async (tx) => {
+      await tx.lockKey(`sessions:${tenantId}`);
+      const limits = await getEffectiveLimits(tx, tenantId);
+      if (!limits) throw new SessionError(404, 'Tenant not found');
+      const count = (await tx.get(
+        'SELECT COUNT(*) AS c FROM sessions WHERE tenant_id = ?', tenantId,
+      )).c;
+      if (count >= limits.maxSessions) {
+        throw new SessionError(
+          403,
+          `Session limit reached: your ${limits.planId} plan allows ${limits.maxSessions} ` +
+          `WhatsApp session${limits.maxSessions === 1 ? '' : 's'}. ` +
+          'Upgrade your plan or delete an existing session to add another number.',
+        );
+      }
+      if (externalId) {
+        const dup = await tx.get(
+          'SELECT id FROM sessions WHERE tenant_id = ? AND external_id = ?',
+          tenantId, externalId,
+        );
+        if (dup) {
+          throw new SessionError(
+            409, `A session with externalId "${externalId}" already exists for this account.`,
+          );
+        }
+      }
+      const now = nowIso();
+      const row: SessionRow = {
+        id: newId(), tenant_id: tenantId,
+        name: input.name?.trim() || externalId || `Session ${count + 1}`,
+        external_id: externalId, is_default: 0, status: 'closed', phone: null,
+        created_at: now, updated_at: now, last_connected_at: null,
+      };
+      try {
+        await tx.run(
+          `INSERT INTO sessions
+             (id, tenant_id, name, external_id, is_default, status, phone,
+              created_at, updated_at, last_connected_at)
+           VALUES (?,?,?,?,0,'closed',NULL,?,?,NULL)`,
+          row.id, tenantId, row.name, externalId, now, now,
+        );
+      } catch (err: any) {
+        // Unique-index backstop for a race the lock did not cover.
+        if (err?.code === '23505' || /UNIQUE|unique/.test(err?.message ?? '')) {
+          throw new SessionError(
+            409, `A session with externalId "${externalId}" already exists for this account.`,
+          );
+        }
+        throw err;
+      }
+      return row;
+    });
+  }
+
+  /**
+   * Delete a session: logout the live socket (best effort), delete stored
+   * credentials and the row. Deleting the default promotes the oldest
+   * remaining session; deleting the only session recreates a fresh empty
+   * default, so the legacy single-session API always has a target.
+   */
+  async deleteSession(tenantId: string, sessionId: string) {
+    const row = await getSessionRow(this.db, tenantId, sessionId);
+    if (!row) throw new SessionError(404, 'Session not found');
+    await this.teardownLive(row, { logout: true });
+    this.adminPaused.delete(sessionId);
+    this.pairingAttempts.delete(sessionId);
+    const result = await this.db.transaction(async (tx) => {
+      await tx.lockKey(`sessions:${tenantId}`);
+      const current = await getSessionRow(tx, tenantId, sessionId);
+      if (!current) throw new SessionError(404, 'Session not found');
+      await tx.run(
+        'DELETE FROM whatsapp_auth WHERE tenant_id = ? AND session_id = ?',
+        tenantId, sessionId,
+      );
+      await tx.run('DELETE FROM sessions WHERE id = ? AND tenant_id = ?', sessionId, tenantId);
+      let defaultSessionId: string | null = null;
+      if (current.is_default) {
+        const oldest = await tx.get(
+          `SELECT id FROM sessions WHERE tenant_id = ?
+           ORDER BY created_at, id LIMIT 1`,
+          tenantId,
+        );
+        if (oldest) {
+          await tx.run(
+            'UPDATE sessions SET is_default = 1, updated_at = ? WHERE id = ?',
+            nowIso(), oldest.id,
+          );
+          defaultSessionId = oldest.id;
+          const live = this.sessions.get(oldest.id);
+          if (live) live.isDefault = true;
+        } else {
+          const now = nowIso();
+          defaultSessionId = newId();
+          await tx.run(
+            `INSERT INTO sessions
+               (id, tenant_id, name, external_id, is_default, status, phone,
+                created_at, updated_at, last_connected_at)
+             VALUES (?,?, 'Default', NULL, 1, 'closed', NULL, ?, ?, NULL)`,
+            defaultSessionId, tenantId, now, now,
+          );
+        }
+      } else {
+        const def = await tx.get(
+          'SELECT id FROM sessions WHERE tenant_id = ? AND is_default = 1', tenantId,
+        );
+        defaultSessionId = def?.id ?? null;
+      }
+      return { defaultSessionId };
+    });
+    await fs.rm(this.sessionDir(tenantId, sessionId), { recursive: true, force: true })
+      .catch(() => undefined);
+    if (row.is_default) await this.clearLegacyFiles(tenantId);
+    return { ok: true as const, deletedSessionId: sessionId, defaultSessionId: result.defaultSessionId };
+  }
+
+  // ---- session objects / status ----------------------------------------
+
+  private toSessionObject(row: SessionRow, hasStoredSession: boolean): SessionObject {
+    const live = this.sessions.get(row.id);
+    const qrValid = live?.qrDataUrl && live.qrExpiresAt && live.qrExpiresAt > Date.now();
+    return {
+      id: row.id,
+      tenantId: row.tenant_id,
+      name: row.name,
+      externalId: row.external_id ?? null,
+      isDefault: Boolean(row.is_default),
+      // Live state wins; a stale DB 'open' after a crash must not look connected.
+      status: live?.status ?? 'closed',
+      phone: live?.phone ?? phoneFromJid(live?.sock?.user?.id) ?? row.phone ?? null,
+      qrDataUrl: qrValid ? live!.qrDataUrl! : null,
+      qrExpiresAt: qrValid ? new Date(live!.qrExpiresAt!).toISOString() : null,
+      hasStoredSession,
+      canRestart: hasStoredSession,
+      lastConnectedAt: row.last_connected_at ?? null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async sessionObject(row: SessionRow): Promise<SessionObject> {
+    const hasStored = await this.authStore
+      .hasStoredSession(row.tenant_id, row.id).catch(() => false);
+    return this.toSessionObject(row, hasStored);
+  }
+
+  async listSessionObjects(tenantId: string): Promise<SessionObject[]> {
+    const rows = await listSessionRows(this.db, tenantId);
+    const stored = await this.authStore
+      .hasStoredSessions(tenantId, rows.map((r) => r.id)).catch(() => new Map());
+    return rows.map((row) => this.toSessionObject(row, stored.get(row.id) ?? false));
+  }
+
+  /** Legacy single-session status: the default session + legacy fields. */
+  async status(tenantId: string) {
+    const row = await this.ensureDefaultSession(tenantId);
+    const session = await this.sessionObject(row);
+    const live = this.sessions.get(row.id);
+    let antibanStats: unknown = null;
+    try { antibanStats = live?.sock?.antiban?.getStats?.() ?? null; } catch { /* ignore */ }
+    return {
+      ...session,
+      sessionId: session.id,
+      antibanStats,
+    };
+  }
+
+  /** True when a registered session is stored in DB (survives restart). */
+  async hasStoredSession(tenantId: string, sessionId?: string): Promise<boolean> {
+    if (sessionId) return this.authStore.hasStoredSession(tenantId, sessionId);
+    const row = await this.ensureDefaultSession(tenantId);
+    return this.authStore.hasStoredSession(tenantId, row.id);
+  }
+
+  getLive(sessionId: string) { return this.sessions.get(sessionId); }
+  isOpenSession(sessionId: string) { return this.sessions.get(sessionId)?.status === 'open'; }
+  /** Legacy: is the tenant's default session open? */
+  isOpen(tenantId: string) {
+    for (const live of this.sessions.values()) {
+      if (live.tenantId === tenantId && live.isDefault) return live.status === 'open';
+    }
+    return false;
+  }
+  liveOpenCount(tenantId: string): number {
+    let count = 0;
+    for (const live of this.sessions.values()) {
+      if (live.tenantId === tenantId && live.status === 'open') count++;
+    }
+    return count;
+  }
+  hasLiveSessions(tenantId: string): boolean {
+    for (const live of this.sessions.values()) {
+      if (live.tenantId === tenantId && live.status !== 'closed') return true;
+    }
+    return false;
+  }
+
+  // ---- antiban health / pause -------------------------------------------
+
+  private healthOf(live: LiveSession | undefined, sessionId: string) {
     let stats: any = null;
     try { stats = live?.sock?.antiban?.getStats?.() ?? null; } catch { /* ignore */ }
     let appliedConfig: any = null;
@@ -113,7 +413,7 @@ export class SessionManager {
     return {
       live: Boolean(live && live.status !== 'closed'),
       status: live?.status ?? 'closed',
-      paused: this.adminPaused.has(tenantId),
+      paused: this.adminPaused.has(sessionId),
       risk: stats?.health?.risk ?? null,
       riskScore: stats?.health?.score ?? null,
       riskReasons: stats?.health?.reasons ?? [],
@@ -131,90 +431,138 @@ export class SessionManager {
     };
   }
 
-  /** Runtime pause/resume via the middleware's own API (live sessions only). */
-  setAntibanPaused(tenantId: string, paused: boolean) {
-    const live = this.sessions.get(tenantId);
+  /** Live antiban health for one session (null stats when not live). */
+  antibanHealthForSession(sessionId: string) {
+    return this.healthOf(this.sessions.get(sessionId), sessionId);
+  }
+
+  /** Legacy/admin-compat: health of the tenant's default session. */
+  antibanHealth(tenantId: string) {
+    for (const live of this.sessions.values()) {
+      if (live.tenantId === tenantId && live.isDefault) {
+        return this.healthOf(live, live.id);
+      }
+    }
+    return this.healthOf(undefined, '');
+  }
+
+  /** Runtime pause/resume via the middleware's own API (one live session). */
+  setAntibanPausedForSession(sessionId: string, paused: boolean) {
+    const live = this.sessions.get(sessionId);
     if (!live || live.status === 'closed' || typeof live.sock?.antiban?.pause !== 'function') {
       throw new MiddlewareControlError(
         409, 'Customer ka WhatsApp session abhi live nahi hai, isliye pause/resume nahi ho sakta.',
       );
     }
-    if (paused) { live.sock.antiban.pause(); this.adminPaused.add(tenantId); }
-    else { live.sock.antiban.resume(); this.adminPaused.delete(tenantId); }
-    return { tenantId, paused };
+    if (paused) { live.sock.antiban.pause(); this.adminPaused.add(sessionId); }
+    else { live.sock.antiban.resume(); this.adminPaused.delete(sessionId); }
+    return { sessionId, tenantId: live.tenantId, paused };
   }
 
-  private authDir(tenantId: string) {
-    // tenantId is a server-generated UUID; still, never trust it as a raw path.
-    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(tenantId)) throw new Error('Invalid tenant id');
-    return path.join(this.config.DATA_DIR, 'sessions', tenantId);
-  }
-
-  private setStatus(tenantId: string, status: SessionStatus, phone?: string | null) {
-    // Fire-and-forget persistence; live in-memory state is the source of truth.
-    const now = nowIso();
-    void this.db.run(
-        `INSERT INTO sessions (tenant_id, status, phone, updated_at, last_connected_at) VALUES (?,?,?,?,?)
-         ON CONFLICT(tenant_id) DO UPDATE SET status=excluded.status,
-           phone=CASE WHEN excluded.status='closed' AND excluded.phone IS NULL THEN sessions.phone
-                      ELSE COALESCE(excluded.phone, sessions.phone) END,
-           last_connected_at=CASE WHEN excluded.status='open' THEN excluded.last_connected_at
-                                  ELSE sessions.last_connected_at END,
-           updated_at=excluded.updated_at`,
-        tenantId, status, phone ?? null, now, status === 'open' ? now : null,
-      ).catch(() => undefined); /* DB may be closing during shutdown */
-  }
-
-  /** True when a registered session is stored in DB (survives restart). */
-  async hasStoredSession(tenantId: string): Promise<boolean> {
-    return this.authStore.hasStoredSession(tenantId);
-  }
-
-  get(tenantId: string) { return this.sessions.get(tenantId); }
-  isOpen(tenantId: string) { return this.sessions.get(tenantId)?.status === 'open'; }
-
-  async status(tenantId: string) {
-    const live = this.sessions.get(tenantId);
-    const row = await this.db.get('SELECT status, phone, updated_at, last_connected_at FROM sessions WHERE tenant_id = ?', tenantId).catch(() => null);
-    const hasStoredSession = await this.authStore.hasStoredSession(tenantId).catch(() => false);
-    const qrValid = live?.qrDataUrl && live.qrExpiresAt && live.qrExpiresAt > Date.now();
-    let antibanStats: unknown = null;
-    try { antibanStats = live?.sock?.antiban?.getStats?.() ?? null; } catch { /* ignore */ }
+  /**
+   * Tenant-level pause/resume (admin compat route): applies to ALL live
+   * sessions of the tenant and reports how many were affected.
+   */
+  setAntibanPaused(tenantId: string, paused: boolean) {
+    const liveSessions = [...this.sessions.values()].filter(
+      (s) => s.tenantId === tenantId && s.status !== 'closed'
+        && typeof s.sock?.antiban?.pause === 'function',
+    );
+    if (!liveSessions.length) {
+      throw new MiddlewareControlError(
+        409, 'Customer ka WhatsApp session abhi live nahi hai, isliye pause/resume nahi ho sakta.',
+      );
+    }
+    for (const live of liveSessions) {
+      if (paused) { live.sock.antiban.pause(); this.adminPaused.add(live.id); }
+      else { live.sock.antiban.resume(); this.adminPaused.delete(live.id); }
+    }
     return {
-      tenantId,
-      // Live state wins; a stale DB 'open' after a crash must not look connected.
-      status: live?.status ?? 'closed',
-      phone: row?.phone ?? null,
-      qrDataUrl: qrValid ? live!.qrDataUrl : null,
-      qrExpiresAt: qrValid ? new Date(live!.qrExpiresAt!).toISOString() : null,
-      antibanStats,
-      updatedAt: row?.updated_at ?? null,
-      // Stored (linked) session exists in DB: Restart can bring it back
-      // without QR/pairing code, even after a server restart.
-      hasStoredSession,
-      canRestart: hasStoredSession,
-      lastConnectedAt: row?.last_connected_at ?? null,
+      tenantId, paused,
+      count: liveSessions.length,
+      sessionIds: liveSessions.map((s) => s.id),
     };
   }
 
-  async start(tenantId: string): Promise<Session> {
-    const existing = this.sessions.get(tenantId);
+  // ---- directories --------------------------------------------------------
+
+  private safeSegment(value: string, label: string): string {
+    // Ids are server-generated UUIDs; still, never trust them as raw paths.
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(value)) throw new Error(`Invalid ${label} id`);
+    return value;
+  }
+
+  /** Pre-multi-session per-tenant folder (legacy file auth + antiban state). */
+  private legacyAuthDir(tenantId: string) {
+    return path.join(this.config.DATA_DIR, 'sessions', this.safeSegment(tenantId, 'tenant'));
+  }
+
+  private sessionDir(tenantId: string, sessionId: string) {
+    return path.join(
+      this.config.DATA_DIR, 'sessions',
+      this.safeSegment(tenantId, 'tenant'), this.safeSegment(sessionId, 'session'),
+    );
+  }
+
+  /** Remove legacy per-tenant files (not the per-session subfolders). */
+  private async clearLegacyFiles(tenantId: string) {
+    const dir = this.legacyAuthDir(tenantId);
+    let files: string[] = [];
+    try { files = await fs.readdir(dir); } catch { return; }
+    await Promise.all(files
+      .filter((f) => f.endsWith('.json'))
+      .map((f) => fs.rm(path.join(dir, f), { force: true }).catch(() => undefined)));
+  }
+
+  private setStatus(row: SessionRow, status: SessionStatus, phone?: string | null) {
+    // Fire-and-forget persistence; live in-memory state is the source of truth.
+    // Phone is only overwritten with a known number (closing a session must
+    // not erase which number it was; logout nulls it explicitly).
+    const now = nowIso();
+    const sets = ['status = ?', 'updated_at = ?'];
+    const params: any[] = [status, now];
+    if (phone) { sets.push('phone = ?'); params.push(phone); }
+    if (status === 'open') { sets.push('last_connected_at = ?'); params.push(now); }
+    void this.db.run(
+      `UPDATE sessions SET ${sets.join(', ')} WHERE id = ? AND tenant_id = ?`,
+      ...params, row.id, row.tenant_id,
+    ).catch(() => undefined); /* DB may be closing during shutdown */
+  }
+
+  // ---- start / connect ----------------------------------------------------
+
+  /** Legacy: start the tenant's default session. */
+  async start(tenantId: string): Promise<LiveSession> {
+    return this.startSession(await this.ensureDefaultSession(tenantId));
+  }
+
+  async startSession(row: SessionRow): Promise<LiveSession> {
+    const existing = this.sessions.get(row.id);
     if (existing && existing.status !== 'closed') return existing;
-    const inFlight = this.starting.get(tenantId);
+    const inFlight = this.starting.get(row.id);
     if (inFlight) return inFlight; // concurrent connect calls share one socket
-    const promise = this.startInternal(tenantId).finally(() => this.starting.delete(tenantId));
-    this.starting.set(tenantId, promise);
+    const promise = this.startInternal(row).finally(() => this.starting.delete(row.id));
+    this.starting.set(row.id, promise);
     return promise;
   }
 
-  private async startInternal(tenantId: string): Promise<Session> {
-    const authDir = this.authDir(tenantId);
-    await fs.mkdir(authDir, { recursive: true, mode: 0o700 });
-    try { await fs.chmod(authDir, 0o700); } catch { /* best effort */ }
+  private async startInternal(row: SessionRow): Promise<LiveSession> {
+    const { tenant_id: tenantId, id: sessionId } = row;
+    // The row may have been deleted after the caller resolved it; never
+    // start a socket (or write auth rows) for a session that is gone.
+    const current = await getSessionRow(this.db, tenantId, sessionId).catch(() => null);
+    if (!current) throw new SessionError(404, 'Session not found');
+    row = current;
+    const sessionDir = this.sessionDir(tenantId, sessionId);
+    await fs.mkdir(sessionDir, { recursive: true, mode: 0o700 });
+    try { await fs.chmod(sessionDir, 0o700); } catch { /* best effort */ }
     // Auth state lives encrypted in the database (Postgres in production),
     // so a linked session survives server restart without re-pairing.
-    // A legacy file-auth folder, if present, is imported once.
-    const auth = await this.authStore.load(tenantId, authDir);
+    // A legacy file-auth folder, if present, is imported once — for the
+    // default session only, since that is the number it belonged to.
+    const auth = await this.authStore.load(
+      tenantId, sessionId, row.is_default ? this.legacyAuthDir(tenantId) : undefined,
+    );
     const { state, saveCreds } = auth;
 
     const rawSock = this.makeSocketFn({
@@ -227,72 +575,92 @@ export class SessionManager {
     // is inside this ready-made middleware. Middleware code/defaults are
     // untouched; the admin panel only supplies supported config here.
     // Settings are read at session start, so admin changes apply on the
-    // customer's next reconnect.
+    // customer's next reconnect. Persist path is per session so each
+    // number keeps its own warm-up/health state.
     const settings = await this.middlewareSettings(tenantId);
+    const persistPath = path.join(sessionDir, 'antiban-state.json');
+    if (row.is_default) {
+      // One-time carry-over of the pre-multi-session antiban state so the
+      // existing number does not lose its warm-up history.
+      const legacyPersist = path.join(this.legacyAuthDir(tenantId), 'antiban-state.json');
+      await fs.copyFile(legacyPersist, persistPath, fs.constants.COPYFILE_EXCL)
+        .catch(() => undefined);
+    }
     const { config: wrapConfig, wrapOptions } = buildWrapArgs(
-      settings, path.join(authDir, 'antiban-state.json'), this.config.NODE_ENV !== 'test',
+      settings, persistPath, this.config.NODE_ENV !== 'test',
     );
     const sock: any = this.wrapSocketFn(rawSock as any, wrapConfig, undefined, wrapOptions);
 
-    const previous = this.sessions.get(tenantId);
-    const session: Session = {
-      tenantId, sock, status: 'connecting',
+    const previous = this.sessions.get(sessionId);
+    const session: LiveSession = {
+      id: sessionId, tenantId, name: row.name,
+      externalId: row.external_id ?? null, isDefault: Boolean(row.is_default),
+      sock, status: 'connecting', phone: row.phone ?? null,
       registered: auth.registered,
       auth,
       intentionalClose: false,
       reconnectAttempts: previous?.reconnectAttempts ?? 0,
     };
-    this.sessions.set(tenantId, session);
-    this.setStatus(tenantId, 'connecting');
+    this.sessions.set(sessionId, session);
+    this.setStatus(row, 'connecting');
 
     sock.ev.on('creds.update', saveCreds);
     sock.ev.on('connection.update', async (update: any) => {
-      if (this.sessions.get(tenantId) !== session) return; // stale socket event
+      if (this.sessions.get(sessionId) !== session) return; // stale socket event
       const { connection, lastDisconnect, qr } = update;
       if (qr) {
         session.status = 'qr';
         session.qrDataUrl = await QRCode.toDataURL(qr);
         session.qrExpiresAt = Date.now() + QR_TTL_MS;
-        this.setStatus(tenantId, 'qr');
+        this.setStatus(row, 'qr');
       }
       if (connection === 'open') {
         session.status = 'open';
         session.qrDataUrl = undefined;
         session.qrExpiresAt = undefined;
         session.reconnectAttempts = 0;
-        const phone = sock.user?.id?.split(':')[0]?.split('@')[0] ?? null;
-        this.setStatus(tenantId, 'open', phone);
+        session.phone = phoneFromJid(sock.user?.id) ?? session.phone ?? null;
+        this.setStatus(row, 'open', session.phone);
       }
       if (connection === 'close') {
         session.status = 'closed';
         session.qrDataUrl = undefined;
         session.qrExpiresAt = undefined;
-        this.setStatus(tenantId, 'closed');
+        this.setStatus(row, 'closed');
         const loggedOut = lastDisconnect?.error?.output?.statusCode === DisconnectReason.loggedOut;
         if (loggedOut) {
           // WhatsApp unlinked this device: stored creds are dead. Clear them
           // so status/canRestart are honest and the user pairs fresh.
-          void this.authStore.clear(tenantId).catch(() => undefined);
-          void this.db.run('UPDATE sessions SET phone = NULL WHERE tenant_id = ?', tenantId).catch(() => undefined);
+          void this.authStore.clear(tenantId, sessionId).catch(() => undefined);
+          void this.db.run(
+            'UPDATE sessions SET phone = NULL WHERE id = ? AND tenant_id = ?',
+            sessionId, tenantId,
+          ).catch(() => undefined);
+          session.phone = null;
         }
         const shouldReconnect = !loggedOut && !session.intentionalClose && !this.shuttingDown;
         if (!shouldReconnect) {
-          if (this.sessions.get(tenantId) === session) this.sessions.delete(tenantId);
+          if (this.sessions.get(sessionId) === session) this.sessions.delete(sessionId);
           return;
         }
         // Exponential backoff with cap + max attempts (no infinite 3s loop).
         session.reconnectAttempts += 1;
         if (session.reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
-          if (this.sessions.get(tenantId) === session) this.sessions.delete(tenantId);
+          if (this.sessions.get(sessionId) === session) this.sessions.delete(sessionId);
           return;
         }
         const delay = Math.min(60_000, 3000 * 2 ** (session.reconnectAttempts - 1));
         session.reconnectTimer = setTimeout(() => {
           if (session.intentionalClose || this.shuttingDown) return;
-          if (this.sessions.get(tenantId) === session) this.sessions.delete(tenantId);
-          this.start(tenantId)
-            .then((s) => { s.reconnectAttempts = session.reconnectAttempts; })
-            .catch((err) => console.error('reconnect failed', tenantId, err?.message));
+          if (this.sessions.get(sessionId) === session) this.sessions.delete(sessionId);
+          // Re-read the row: the session may have been deleted meanwhile.
+          getSessionRow(this.db, tenantId, sessionId)
+            .then((fresh) => {
+              if (!fresh) return undefined;
+              return this.startSession(fresh)
+                .then((s) => { s.reconnectAttempts = session.reconnectAttempts; });
+            })
+            .catch((err) => console.error('reconnect failed', tenantId, sessionId, err?.message));
         }, delay);
         session.reconnectTimer.unref?.();
       }
@@ -306,11 +674,22 @@ export class SessionManager {
           from: msg.key.remoteJid,
           messageId: msg.key.id,
           text: msg.message.conversation ?? msg.message.extendedTextMessage?.text ?? null,
+          sessionId,
+          externalId: session.externalId,
+          sessionPhone: session.phone ?? phoneFromJid(sock.user?.id),
         }).catch(() => undefined);
       }
     });
 
     return session;
+  }
+
+  // ---- pairing --------------------------------------------------------------
+
+  /** Legacy: pairing code for the tenant's default session. */
+  async requestPairingCode(tenantId: string, phone: string) {
+    const row = await this.ensureDefaultSession(tenantId);
+    return this.requestPairingCodeForSession(row, phone);
   }
 
   /**
@@ -319,30 +698,40 @@ export class SessionManager {
    * socket, so the socket must already be connected to WhatsApp's servers.
    * The first QR event proves that, so we wait for status 'qr' (bounded)
    * before calling it. Never logs the code.
+   * Rate limit: 1/30s and 5/hour per session, plus 50/hour per tenant so
+   * a platform onboarding many numbers is not blocked by one session's cap
+   * but pairing spam across sessions is still bounded.
    */
-  async requestPairingCode(tenantId: string, phone: string): Promise<{ code: string; phone: string; status: SessionStatus }> {
-    const existing = this.sessions.get(tenantId);
+  async requestPairingCodeForSession(row: SessionRow, phone: string)
+    : Promise<{ code: string; phone: string; status: SessionStatus; sessionId: string; id: string }> {
+    const tenantId = row.tenant_id;
+    const sessionId = row.id;
+    const existing = this.sessions.get(sessionId);
     if (existing?.status === 'open') {
-      throw new PairingCodeError(409, 'WhatsApp is already connected for this account.');
+      throw new PairingCodeError(409, 'WhatsApp is already connected for this session.');
     }
-    // Rate limit: pairing-code spam can get the number flagged.
     const now = Date.now();
-    const attempts = (this.pairingAttempts.get(tenantId) ?? []).filter((ts) => now - ts < 3_600_000);
-    this.pairingAttempts.set(tenantId, attempts);
-    if (attempts.length >= PAIRING_MAX_PER_HOUR) {
+    const prune = (map: Map<string, number[]>, key: string) => {
+      const attempts = (map.get(key) ?? []).filter((ts) => now - ts < 3_600_000);
+      map.set(key, attempts);
+      return attempts;
+    };
+    const attempts = prune(this.pairingAttempts, sessionId);
+    const tenantAttempts = prune(this.pairingAttemptsTenant, tenantId);
+    if (attempts.length >= PAIRING_MAX_PER_HOUR || tenantAttempts.length >= PAIRING_MAX_PER_HOUR_TENANT) {
       throw new PairingCodeError(429, 'Too many pairing code requests. Please wait an hour and try again.');
     }
     if (attempts.length && now - attempts[attempts.length - 1] < PAIRING_MIN_INTERVAL_MS) {
       throw new PairingCodeError(429, 'Please wait 30 seconds before requesting another pairing code.');
     }
 
-    const session = await this.start(tenantId);
+    const session = await this.startSession(row);
     const deadline = Date.now() + this.pairingWaitMs;
     while (Date.now() < deadline) {
       if (session.status === 'open') {
-        throw new PairingCodeError(409, 'WhatsApp is already connected for this account.');
+        throw new PairingCodeError(409, 'WhatsApp is already connected for this session.');
       }
-      if (session.status === 'closed' || this.sessions.get(tenantId) !== session) {
+      if (session.status === 'closed' || this.sessions.get(sessionId) !== session) {
         throw new PairingCodeError(503, 'WhatsApp connection closed before a pairing code could be created. Please try again.');
       }
       if (session.registered) {
@@ -358,6 +747,7 @@ export class SessionManager {
       throw new PairingCodeError(503, 'Pairing code is not available right now. Please use the QR code or try again later.');
     }
     attempts.push(Date.now());
+    tenantAttempts.push(Date.now());
     let raw: string;
     try {
       raw = await session.sock.requestPairingCode(phone);
@@ -367,12 +757,16 @@ export class SessionManager {
     if (!raw || typeof raw !== 'string') {
       throw new PairingCodeError(503, 'WhatsApp did not return a pairing code. Please try again.');
     }
-    this.setStatus(tenantId, session.status, phone);
-    return { code: formatPairingCode(raw), phone, status: session.status };
+    session.phone = phone;
+    this.setStatus(row, session.status, phone);
+    return { code: formatPairingCode(raw), phone, status: session.status, sessionId, id: sessionId };
   }
 
-  async sendText(tenantId: string, to: string, text: string): Promise<string | null> {
-    const session = this.sessions.get(tenantId);
+  // ---- send -------------------------------------------------------------------
+
+  /** Send via one specific session (queue path). */
+  async sendTextViaSession(sessionId: string, to: string, text: string): Promise<string | null> {
+    const session = this.sessions.get(sessionId);
     if (!session || session.status !== 'open') throw new Error('WhatsApp session is not connected');
     const jid = `${to.replace(/\D/g, '')}@s.whatsapp.net`;
     try {
@@ -384,9 +778,26 @@ export class SessionManager {
       const result = await session.sock.sendMessage(jid, { text }, {});
       return result?.key?.id ?? null;
     } catch (err: any) {
-      console.error('sendText failed', tenantId, err?.stack ?? err?.message ?? err);
+      console.error('sendText failed', session.tenantId, sessionId, err?.stack ?? err?.message ?? err);
       throw new Error(describeSendError(err));
     }
+  }
+
+  /** Legacy: send via the tenant's default session (or an explicit one). */
+  async sendText(
+    tenantId: string, to: string, text: string, sessionId?: string,
+  ): Promise<string | null> {
+    const id = sessionId ?? (await this.ensureDefaultSession(tenantId)).id;
+    return this.sendTextViaSession(id, to, text);
+  }
+
+  // ---- restart / disconnect -----------------------------------------------------
+
+  /** Legacy: restart the tenant's default session, legacy status shape. */
+  async restart(tenantId: string) {
+    const row = await this.ensureDefaultSession(tenantId);
+    await this.restartSession(row);
+    return this.status(tenantId);
   }
 
   /**
@@ -395,46 +806,69 @@ export class SessionManager {
    * No QR / pairing code needed when the device is still linked in
    * WhatsApp. Throws 409 when nothing is stored.
    */
-  async restart(tenantId: string) {
-    if (!(await this.authStore.hasStoredSession(tenantId))) {
+  async restartSession(row: SessionRow): Promise<SessionObject> {
+    if (!(await this.authStore.hasStoredSession(row.tenant_id, row.id))) {
       throw new RestartSessionError(
         409,
         'No saved WhatsApp session to restart. Connect via QR or pairing code first.',
       );
     }
-    const existing = this.sessions.get(tenantId);
+    const existing = this.sessions.get(row.id);
     if (existing) {
       existing.intentionalClose = true;
       if (existing.reconnectTimer) clearTimeout(existing.reconnectTimer);
       try { existing.sock.end?.(undefined); } catch { /* ignore */ }
       try { existing.sock.ev?.removeAllListeners?.(); } catch { /* ignore */ }
       await existing.auth?.flush().catch(() => undefined);
-      if (this.sessions.get(tenantId) === existing) this.sessions.delete(tenantId);
+      if (this.sessions.get(row.id) === existing) this.sessions.delete(row.id);
     }
-    await this.start(tenantId);
-    return this.status(tenantId);
+    await this.startSession(row);
+    const fresh = await getSessionRow(this.db, row.tenant_id, row.id).catch(() => null);
+    return this.sessionObject(fresh ?? row);
   }
 
+  /** Tear down the live socket for a row (no DB row changes). */
+  private async teardownLive(row: SessionRow, opts: { logout: boolean }) {
+    const session = this.sessions.get(row.id);
+    if (!session) return;
+    session.intentionalClose = true; // close handler must not auto-reconnect
+    if (session.reconnectTimer) clearTimeout(session.reconnectTimer);
+    try {
+      if (opts.logout) {
+        // Bounded: a dead socket must not hang disconnect/delete forever.
+        await Promise.race([
+          Promise.resolve().then(() => session.sock.logout()),
+          new Promise((r) => setTimeout(r, 5000)),
+        ]);
+      } else session.sock.end?.(undefined);
+    } catch { /* ignore */ }
+    try { session.sock.ev?.removeAllListeners?.(); } catch { /* ignore */ }
+    await session.auth?.flush().catch(() => undefined);
+    if (this.sessions.get(row.id) === session) this.sessions.delete(row.id);
+  }
+
+  /** Legacy: disconnect the tenant's default session. */
   async disconnect(tenantId: string, logout = false) {
-    const session = this.sessions.get(tenantId);
-    if (session) {
-      session.intentionalClose = true; // close handler must not auto-reconnect
-      if (session.reconnectTimer) clearTimeout(session.reconnectTimer);
-      try {
-        if (logout) await session.sock.logout();
-        else session.sock.end?.(undefined);
-      } catch { /* ignore */ }
-      try { session.sock.ev?.removeAllListeners?.(); } catch { /* ignore */ }
-      if (this.sessions.get(tenantId) === session) this.sessions.delete(tenantId);
-    }
-    this.setStatus(tenantId, 'closed', logout ? null : undefined);
+    const row = await this.ensureDefaultSession(tenantId);
+    return this.disconnectSession(row, logout);
+  }
+
+  async disconnectSession(row: SessionRow, logout = false) {
+    await this.teardownLive(row, { logout });
+    this.setStatus(row, 'closed', logout ? null : undefined);
     if (logout) {
-      // Remove stored credentials (DB + legacy files) so the number must
-      // scan QR / enter a pairing code again.
-      await this.authStore.clear(tenantId).catch(() => undefined);
-      await fs.rm(this.authDir(tenantId), { recursive: true, force: true }).catch(() => undefined);
-      await this.db.run('UPDATE sessions SET phone = NULL WHERE tenant_id = ?', tenantId).catch(() => undefined);
+      // Remove stored credentials (DB + files) so the number must scan QR /
+      // enter a pairing code again. Other sessions are untouched.
+      await this.authStore.clear(row.tenant_id, row.id).catch(() => undefined);
+      await fs.rm(this.sessionDir(row.tenant_id, row.id), { recursive: true, force: true })
+        .catch(() => undefined);
+      if (row.is_default) await this.clearLegacyFiles(row.tenant_id);
+      await this.db.run(
+        'UPDATE sessions SET phone = NULL WHERE id = ? AND tenant_id = ?',
+        row.id, row.tenant_id,
+      ).catch(() => undefined);
     }
+    return { ok: true as const, status: 'closed' as const, sessionId: row.id, id: row.id };
   }
 
   /** Graceful shutdown: stop reconnects, close sockets, keep auth for restart. */
@@ -453,17 +887,21 @@ export class SessionManager {
   }
 
   /**
-   * Auto-restore after server restart: tenants whose session was active
+   * Auto-restore after server restart: sessions that were active
    * (open/connecting) and whose linked credentials are stored in DB are
    * reconnected automatically — no QR/pairing code. Staggered with bounded
-   * concurrency so a boot with many tenants does not stampede WhatsApp.
-   * Tenants who disconnected manually (status closed) are left alone;
-   * they can use Restart. Disabled tenants are skipped.
+   * concurrency (3) so a boot with many sessions does not stampede
+   * WhatsApp. Sessions disconnected manually (status closed) are left
+   * alone; they can use Restart. Disabled tenants are skipped.
+   * Returns the session ids that were started.
    */
   async restoreAll(concurrency = 3, staggerMs = 500): Promise<string[]> {
-    const rows = await this.db.all(
-      `SELECT s.tenant_id FROM sessions s JOIN tenants t ON t.id = s.tenant_id
-       WHERE s.status IN ('open','connecting') AND COALESCE(t.disabled, 0) = 0`,
+    const rows: SessionRow[] = await this.db.all(
+      `SELECT s.id, s.tenant_id, s.name, s.external_id, s.is_default,
+              s.status, s.phone, s.created_at, s.updated_at, s.last_connected_at
+       FROM sessions s JOIN tenants t ON t.id = s.tenant_id
+       WHERE s.status IN ('open','connecting') AND COALESCE(t.disabled, 0) = 0
+       ORDER BY s.is_default DESC, s.created_at, s.id`,
     ).catch(() => []);
     const restored: string[] = [];
     let index = 0;
@@ -471,11 +909,11 @@ export class SessionManager {
       while (index < rows.length) {
         const row = rows[index++];
         try {
-          if (!(await this.authStore.hasStoredSession(row.tenant_id))) continue;
-          await this.start(row.tenant_id);
-          restored.push(row.tenant_id);
+          if (!(await this.authStore.hasStoredSession(row.tenant_id, row.id))) continue;
+          await this.startSession(row);
+          restored.push(row.id);
         } catch (err: any) {
-          console.error('restore failed', row.tenant_id, err?.message);
+          console.error('restore failed', row.tenant_id, row.id, err?.message);
         }
         if (staggerMs > 0 && index < rows.length) {
           await new Promise((r) => setTimeout(r, staggerMs));

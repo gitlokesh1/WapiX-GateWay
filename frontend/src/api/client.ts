@@ -11,8 +11,8 @@ export interface Tenant {
   webhook_url?: string | null; disabled?: boolean | number; created_at?: string;
 }
 export interface AuthResponse { token: string; user: User; tenant: Tenant }
-export interface Usage { plan: string; monthlyLimit: number; usedThisMonth: number; remaining: number }
-export interface Plan { id: string; name: string; monthly_message_limit: number; price_inr: number }
+export interface Usage { plan: string; monthlyLimit: number; usedThisMonth: number; remaining: number; sessions?: { used: number; limit: number } }
+export interface Plan { id: string; name: string; monthly_message_limit: number; price_inr: number; max_sessions?: number; is_custom?: boolean | number }
 export interface ApiKeyRow {
   id: string; name: string; prefix: string;
   created_at: string; last_used_at: string | null; revoked_at: string | null;
@@ -23,10 +23,20 @@ export interface SessionStatus {
   antibanStats?: unknown; updatedAt?: string | null;
   hasStoredSession?: boolean; canRestart?: boolean; lastConnectedAt?: string | null;
 }
+export interface WaSession {
+  id: string; tenantId: string; name: string | null; externalId: string | null;
+  isDefault: boolean;
+  status: 'connecting' | 'qr' | 'open' | 'closed' | string;
+  phone: string | null; qrDataUrl: string | null; qrExpiresAt: string | null;
+  hasStoredSession: boolean; canRestart: boolean;
+  lastConnectedAt: string | null; createdAt: string; updatedAt: string;
+}
+export interface SessionsResponse { sessions: WaSession[]; usage: { used: number; limit: number } }
 export interface MessageRow {
   id: string; recipient: string; text: string; status: string;
   provider_message_id: string | null; error: string | null; attempts: number;
   created_at: string; updated_at: string;
+  session_id?: string | null; session_name?: string | null; session_external_id?: string | null;
 }
 export interface AdminStats {
   users: number; tenants: number; disabledTenants: number;
@@ -38,6 +48,8 @@ export interface AdminTenant {
   owner_email: string; owner_role: string; monthly_limit: number;
   session_status: string; session_phone: string | null; used_this_month: number;
   middleware_preset?: string | null;
+  session_count?: number; connected_sessions?: number;
+  custom_message_limit?: number | null; custom_max_sessions?: number | null;
 }
 export type MiddlewarePreset = 'conservative' | 'moderate' | 'aggressive' | 'high-volume';
 export interface MiddlewareSettings {
@@ -55,6 +67,19 @@ export interface MiddlewarePresetSummary {
   minDelayMs: number; maxDelayMs: number; warmupDays: number; day1Limit: number;
   autoPauseAt: string;
 }
+export interface MiddlewareHealthSession {
+  sessionId: string; name: string | null; externalId: string | null; isDefault: boolean;
+  storedStatus: string; phone: string | null;
+  live: boolean; status: string; paused: boolean;
+  risk: string | null; riskScore: number | null; riskReasons: string[];
+  recommendation: string | null;
+  warmUp: { phase: string; day: number; totalDays: number; todayLimit: number; todaySent: number } | null;
+  rateLimiter: {
+    lastMinute: number; lastHour: number; lastDay: number;
+    limits: { perMinute: number; perHour: number; perDay: number };
+  } | null;
+  messagesAllowed: number | null; messagesBlocked: number | null;
+}
 export interface MiddlewareHealthRow {
   tenantId: string; name: string; ownerEmail: string; plan: string;
   middlewarePreset: string | null; storedStatus: string; phone: string | null;
@@ -68,6 +93,7 @@ export interface MiddlewareHealthRow {
   } | null;
   messagesAllowed: number | null; messagesBlocked: number | null;
   appliedConfig: { maxPerMinute: number; maxPerHour: number; maxPerDay: number; autoPauseAt: string } | null;
+  sessions?: MiddlewareHealthSession[];
 }
 
 export class ApiError extends Error {
@@ -127,14 +153,32 @@ export const api = {
   sessionPairingCode: (phone: string) =>
     post<{ code: string; phone: string; status: string }>('/api/sessions/pairing-code', { phone }),
 
+  // Multi-session (per-number) endpoints
+  listSessions: () => request<SessionsResponse>('/api/sessions'),
+  createSession: (name?: string, externalId?: string) =>
+    post<{ session: WaSession }>('/api/sessions', {
+      ...(name ? { name } : {}), ...(externalId ? { externalId } : {}),
+    }),
+  getSession: (id: string) => request<{ session: WaSession }>(`/api/sessions/${encodeURIComponent(id)}`),
+  deleteSession: (id: string) =>
+    request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  connectSession: (id: string) => post<WaSession>(`/api/sessions/${encodeURIComponent(id)}/connect`),
+  pairingCodeSession: (id: string, phone: string) =>
+    post<{ code: string; phone: string; status: string; sessionId: string }>(
+      `/api/sessions/${encodeURIComponent(id)}/pairing-code`, { phone }),
+  restartSession: (id: string) => post<WaSession>(`/api/sessions/${encodeURIComponent(id)}/restart`),
+  disconnectSession: (id: string, logout: boolean) =>
+    post<{ ok: boolean; status: string; sessionId: string }>(
+      `/api/sessions/${encodeURIComponent(id)}/disconnect`, { logout }),
+
   listApiKeys: () => request<{ apiKeys: ApiKeyRow[] }>('/api/api-keys'),
   createApiKey: (name: string) =>
     post<{ id: string; name: string; prefix: string; apiKey: string; warning: string }>('/api/api-keys', { name }),
   revokeApiKey: (id: string) => request<{ ok: boolean }>(`/api/api-keys/${id}`, { method: 'DELETE' }),
 
-  sendMessage: (to: string, text: string) =>
-    post<{ ok: boolean; messageId: string; status: string }>('/api/send-message',
-      { to, text, recipientOptIn: true }),
+  sendMessage: (to: string, text: string, sessionId?: string) =>
+    post<{ ok: boolean; messageId: string; status: string; sessionId?: string }>('/api/send-message',
+      { to, text, recipientOptIn: true, ...(sessionId ? { sessionId } : {}) }),
   messages: (limit: number, offset: number, status?: string) => {
     const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (status) q.set('status', status);
@@ -159,6 +203,10 @@ export const api = {
     request<{ ok: boolean }>(`/api/admin/tenants/${tenantId}/plan`, {
       method: 'PATCH', body: JSON.stringify({ plan }),
     }),
+  adminSetCustomLimits: (tenantId: string, customMessageLimit: number | null, customMaxSessions: number | null) =>
+    request<{ ok: boolean }>(`/api/admin/tenants/${tenantId}/custom-limits`, {
+      method: 'PATCH', body: JSON.stringify({ customMessageLimit, customMaxSessions }),
+    }),
   adminSetDisabled: (tenantId: string, disabled: boolean) =>
     request<{ ok: boolean }>(`/api/admin/tenants/${tenantId}/disabled`, {
       method: 'PATCH', body: JSON.stringify({ disabled }),
@@ -179,6 +227,9 @@ export const api = {
   adminMiddlewarePause: (tenantId: string, paused: boolean) =>
     post<{ ok: boolean; paused: boolean }>(
       `/api/admin/middleware/tenants/${tenantId}/${paused ? 'pause' : 'resume'}`),
+  adminMiddlewareSessionPause: (sessionId: string, paused: boolean) =>
+    post<{ ok: boolean; paused: boolean }>(
+      `/api/admin/middleware/sessions/${encodeURIComponent(sessionId)}/${paused ? 'pause' : 'resume'}`),
   adminMiddlewareTenantPreset: (tenantId: string, preset: MiddlewarePreset | null) =>
     request<{ ok: boolean; middlewarePreset: string | null }>(
       `/api/admin/middleware/tenants/${tenantId}/preset`, {

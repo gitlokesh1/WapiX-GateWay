@@ -4,33 +4,51 @@ import { z } from 'zod';
 import type { Config } from '../../config/env.js';
 import type { Database } from '../../db/database.js';
 import { HttpError } from '../../lib/errors.js';
+import { getEffectiveLimits } from '../../lib/plan-limits.js';
 import { checkWebhookUrlResolved } from '../../lib/url-safety.js';
 import { asyncRoute, requireJwt, requireJwtOrApiKey } from '../../middleware/auth.js';
+import { ensureDefaultSessionRow } from '../sessions/session-store.js';
 
 export function tenantRoutes(config: Config, db: Database) {
   const router = Router();
 
   router.get('/plans', asyncRoute(async (_req, res) => {
-    res.json({ plans: await db.all('SELECT id, name, monthly_message_limit, price_inr FROM plans ORDER BY price_inr') });
+    // Custom (contact-sales) last: price_inr 0 is a sentinel, is_custom=1
+    // tells clients to display "Custom" instead of a price.
+    const plans = await db.all(
+      `SELECT id, name, monthly_message_limit, price_inr,
+              COALESCE(max_sessions, 1) AS max_sessions,
+              COALESCE(is_custom, 0) AS is_custom
+       FROM plans ORDER BY COALESCE(is_custom, 0), price_inr, id`,
+    );
+    res.json({ plans });
   }));
 
   router.get('/usage', requireJwtOrApiKey(config, db), asyncRoute(async (req, res) => {
-    const tenant = await db.get(
-      `SELECT t.plan_id, p.monthly_message_limit FROM tenants t
-       JOIN plans p ON p.id = t.plan_id WHERE t.id = ?`, req.tenantId,
-    );
-    if (!tenant) throw new HttpError(404, 'Tenant not found');
+    const limits = await getEffectiveLimits(db, req.tenantId!);
+    if (!limits) throw new HttpError(404, 'Tenant not found');
+    // Lazy default so session usage counts the default session too.
+    await ensureDefaultSessionRow(db, req.tenantId!);
     const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
     const usage = await db.get(
       `SELECT COUNT(*) AS c FROM messages WHERE tenant_id = ? AND created_at >= ?
        AND status IN ('queued','sending','sent')`,
       req.tenantId, monthStart.toISOString(),
     );
+    const sessionCount = (await db.get(
+      'SELECT COUNT(*) AS c FROM sessions WHERE tenant_id = ?', req.tenantId,
+    )).c;
     res.json({
-      plan: tenant.plan_id,
-      monthlyLimit: tenant.monthly_message_limit,
+      plan: limits.planId,
+      // Effective limits: custom-plan per-tenant overrides already applied.
+      monthlyLimit: limits.messageLimit,
       usedThisMonth: usage.c,
-      remaining: Math.max(0, tenant.monthly_message_limit - usage.c),
+      remaining: Math.max(0, limits.messageLimit - usage.c),
+      maxSessions: limits.maxSessions,
+      sessions: { used: sessionCount, limit: limits.maxSessions },
+      isCustom: limits.isCustom,
+      customMessageLimit: limits.customMessageLimit,
+      customMaxSessions: limits.customMaxSessions,
     });
   }));
 

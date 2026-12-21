@@ -4,16 +4,23 @@ import path from 'node:path';
 import { BufferJSON, initAuthCreds, proto } from '@whiskeysockets/baileys';
 import type { Database } from '../../db/database.js';
 import { nowIso } from '../../lib/crypto.js';
+import { ensureDefaultSessionRow, getDefaultSessionRow } from './session-store.js';
 
 /**
- * Database-backed Baileys auth state.
+ * Database-backed Baileys auth state, per WhatsApp session.
  *
  * WhatsApp auth state (creds + signal keys) is the full linked-device
  * session: whoever holds it can impersonate the number. It is therefore
  * stored AES-256-GCM encrypted in the `whatsapp_auth` table (PostgreSQL in
- * production, SQLite locally) so the session survives server restarts
- * WITHOUT re-scanning QR / re-entering a pairing code, while a database
- * dump alone does not leak usable credentials.
+ * production, SQLite locally) so sessions survive server restarts WITHOUT
+ * re-scanning QR / re-entering a pairing code, while a database dump alone
+ * does not leak usable credentials.
+ *
+ * Each row belongs to one session (session_id) and the encryption AAD binds
+ * tenant + session + key, so a row copied to another session/tenant does
+ * not decrypt. Rows written before multi-session used AAD tenant + key;
+ * those are still readable (legacy fallback) and are rewritten with the
+ * session-bound AAD the first time they are read.
  *
  * Key: SESSION_ENCRYPTION_KEY env. If unset we derive from JWT_SECRET
  * (domain-separated) so existing deployments keep working, but a dedicated
@@ -40,20 +47,30 @@ export function deriveSessionKey(secret: string): Buffer {
   return crypto.createHash('sha256').update(`wapix-session-encryption:${trimmed}`).digest();
 }
 
-export function encryptValue(key: Buffer, tenantId: string, keyId: string, plaintext: string): string {
+function aad(tenantId: string, keyId: string, sessionId?: string): Buffer {
+  // New rows: tenant:session:key. Legacy (pre-multi-session) rows were
+  // tenant:key — decryptValue without a sessionId reproduces that AAD.
+  return Buffer.from(sessionId ? `${tenantId}:${sessionId}:${keyId}` : `${tenantId}:${keyId}`);
+}
+
+export function encryptValue(
+  key: Buffer, tenantId: string, keyId: string, plaintext: string, sessionId?: string,
+): string {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(Buffer.from(`${tenantId}:${keyId}`));
+  cipher.setAAD(aad(tenantId, keyId, sessionId));
   const body = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return ['v1', iv.toString('base64url'), tag.toString('base64url'), body.toString('base64url')].join(':');
 }
 
-export function decryptValue(key: Buffer, tenantId: string, keyId: string, stored: string): string {
+export function decryptValue(
+  key: Buffer, tenantId: string, keyId: string, stored: string, sessionId?: string,
+): string {
   const parts = stored.split(':');
   if (parts.length !== 4 || parts[0] !== 'v1') throw new Error('Unknown stored auth format');
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(parts[1], 'base64url'));
-  decipher.setAAD(Buffer.from(`${tenantId}:${keyId}`));
+  decipher.setAAD(aad(tenantId, keyId, sessionId));
   decipher.setAuthTag(Buffer.from(parts[2], 'base64url'));
   return Buffer.concat([
     decipher.update(Buffer.from(parts[3], 'base64url')),
@@ -78,41 +95,114 @@ export class AuthStateStore {
     this.key = deriveSessionKey(encryptionSecret);
   }
 
-  private async readRow(tenantId: string, keyId: string): Promise<any | null> {
+  /**
+   * Decrypt one stored value: session-bound AAD first, legacy tenant AAD
+   * as fallback for pre-multi-session rows. Returns the plaintext and
+   * whether it came from the legacy AAD (caller rewrites it).
+   */
+  private decryptStored(
+    tenantId: string, sessionId: string, keyId: string, stored: string,
+  ): { plaintext: string; legacy: boolean } {
+    try {
+      return { plaintext: decryptValue(this.key, tenantId, keyId, stored, sessionId), legacy: false };
+    } catch {
+      return { plaintext: decryptValue(this.key, tenantId, keyId, stored), legacy: true };
+    }
+  }
+
+  /** Rewrite a legacy-AAD row with the session-bound AAD (best effort). */
+  private async rewriteLegacy(
+    tenantId: string, sessionId: string, keyId: string, plaintext: string,
+  ): Promise<void> {
+    const stored = encryptValue(this.key, tenantId, keyId, plaintext, sessionId);
+    await this.db.run(
+      `UPDATE whatsapp_auth SET value = ?, updated_at = ?
+       WHERE tenant_id = ? AND session_id = ? AND key_id = ?`,
+      stored, nowIso(), tenantId, sessionId, keyId,
+    ).catch(() => undefined);
+  }
+
+  private async readRow(tenantId: string, sessionId: string, keyId: string): Promise<any | null> {
     const row = await this.db.get(
-      'SELECT value FROM whatsapp_auth WHERE tenant_id = ? AND key_id = ?', tenantId, keyId,
+      'SELECT value FROM whatsapp_auth WHERE tenant_id = ? AND session_id = ? AND key_id = ?',
+      tenantId, sessionId, keyId,
     ).catch(() => null);
     if (!row?.value) return null;
     try {
-      return JSON.parse(decryptValue(this.key, tenantId, keyId, row.value), BufferJSON.reviver);
+      const { plaintext, legacy } = this.decryptStored(tenantId, sessionId, keyId, row.value);
+      if (legacy) await this.rewriteLegacy(tenantId, sessionId, keyId, plaintext);
+      return JSON.parse(plaintext, BufferJSON.reviver);
     } catch {
       // Wrong/rotated key or corrupt row: treat as no stored session.
       // Never log the value itself.
-      console.error('stored WhatsApp auth could not be decrypted for tenant', tenantId);
+      console.error('stored WhatsApp auth could not be decrypted for tenant', tenantId, 'session', sessionId);
       return null;
     }
   }
 
   private upsertSql() {
-    return `INSERT INTO whatsapp_auth (tenant_id, key_id, value, updated_at) VALUES (?,?,?,?)
-            ON CONFLICT(tenant_id, key_id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`;
+    return `INSERT INTO whatsapp_auth (tenant_id, session_id, key_id, value, updated_at)
+            VALUES (?,?,?,?,?)
+            ON CONFLICT(session_id, key_id) DO UPDATE
+              SET tenant_id = excluded.tenant_id,
+                  value = excluded.value, updated_at = excluded.updated_at`;
   }
 
-  /** True when a registered (linked) session is stored for this tenant. */
-  async hasStoredSession(tenantId: string): Promise<boolean> {
-    const creds = await this.readRow(tenantId, CREDS_KEY);
+  /**
+   * True when a registered (linked) session is stored. With sessionId
+   * omitted (legacy callers) the tenant's default session is checked.
+   */
+  async hasStoredSession(tenantId: string, sessionId?: string): Promise<boolean> {
+    const id = sessionId ?? (await getDefaultSessionRow(this.db, tenantId).catch(() => null))?.id;
+    if (!id) return false;
+    const creds = await this.readRow(tenantId, id, CREDS_KEY);
     return Boolean(creds?.registered);
   }
 
-  async clear(tenantId: string): Promise<void> {
-    await this.db.run('DELETE FROM whatsapp_auth WHERE tenant_id = ?', tenantId).catch(() => undefined);
+  /** Bulk hasStoredSession for session lists: one query, decrypt each creds row. */
+  async hasStoredSessions(tenantId: string, sessionIds: string[]): Promise<Map<string, boolean>> {
+    const result = new Map<string, boolean>(sessionIds.map((id) => [id, false]));
+    if (!sessionIds.length) return result;
+    const placeholders = sessionIds.map(() => '?').join(',');
+    const rows = await this.db.all(
+      `SELECT session_id, value FROM whatsapp_auth
+       WHERE tenant_id = ? AND key_id = ? AND session_id IN (${placeholders})`,
+      tenantId, CREDS_KEY, ...sessionIds,
+    ).catch(() => []);
+    for (const row of rows) {
+      try {
+        const { plaintext, legacy } = this.decryptStored(tenantId, row.session_id, CREDS_KEY, row.value);
+        if (legacy) await this.rewriteLegacy(tenantId, row.session_id, CREDS_KEY, plaintext);
+        const creds = JSON.parse(plaintext, BufferJSON.reviver);
+        result.set(row.session_id, Boolean(creds?.registered));
+      } catch {
+        console.error('stored WhatsApp auth could not be decrypted for tenant', tenantId, 'session', row.session_id);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Delete stored credentials. With sessionId: only that session's rows.
+   * Without (legacy callers): all of the tenant's rows, as before.
+   */
+  async clear(tenantId: string, sessionId?: string): Promise<void> {
+    if (sessionId) {
+      await this.db.run(
+        'DELETE FROM whatsapp_auth WHERE tenant_id = ? AND session_id = ?', tenantId, sessionId,
+      ).catch(() => undefined);
+    } else {
+      await this.db.run('DELETE FROM whatsapp_auth WHERE tenant_id = ?', tenantId)
+        .catch(() => undefined);
+    }
   }
 
   /**
    * One-time import of a legacy useMultiFileAuthState folder (local dev /
-   * pre-DB deployments) when the DB has no creds for this tenant yet.
+   * pre-DB deployments) when the DB has no creds for this session yet.
+   * Only ever called for the tenant's default session.
    */
-  private async importFileAuth(tenantId: string, authDir: string): Promise<boolean> {
+  private async importFileAuth(tenantId: string, sessionId: string, authDir: string): Promise<boolean> {
     let files: string[];
     try { files = await fs.readdir(authDir); } catch { return false; }
     const jsonFiles = files.filter((f) => f.endsWith('.json') && f !== 'antiban-state.json');
@@ -139,9 +229,9 @@ export class AuthStateStore {
           keyId = rowKey(type, id);
         }
         const stored = encryptValue(
-          this.key, tenantId, keyId, JSON.stringify(value, BufferJSON.replacer),
+          this.key, tenantId, keyId, JSON.stringify(value, BufferJSON.replacer), sessionId,
         );
-        await tx.run(this.upsertSql(), tenantId, keyId, stored, nowIso());
+        await tx.run(this.upsertSql(), tenantId, sessionId, keyId, stored, nowIso());
         imported++;
       }
     });
@@ -151,12 +241,15 @@ export class AuthStateStore {
   /**
    * Build a Baileys-compatible auth state backed by the database.
    * Shape matches useMultiFileAuthState: { state: { creds, keys }, saveCreds }.
+   * sessionId omitted (legacy callers) = the tenant's default session,
+   * created on demand so writes always have a session to belong to.
    */
-  async load(tenantId: string, legacyAuthDir?: string): Promise<DbAuthState> {
-    let creds = await this.readRow(tenantId, CREDS_KEY);
+  async load(tenantId: string, sessionId?: string, legacyAuthDir?: string): Promise<DbAuthState> {
+    const sid = sessionId ?? (await ensureDefaultSessionRow(this.db, tenantId)).id;
+    let creds = await this.readRow(tenantId, sid, CREDS_KEY);
     if (!creds && legacyAuthDir) {
-      const imported = await this.importFileAuth(tenantId, legacyAuthDir).catch(() => false);
-      if (imported) creds = await this.readRow(tenantId, CREDS_KEY);
+      const imported = await this.importFileAuth(tenantId, sid, legacyAuthDir).catch(() => false);
+      if (imported) creds = await this.readRow(tenantId, sid, CREDS_KEY);
     }
     if (!creds) creds = initAuthCreds();
 
@@ -171,12 +264,13 @@ export class AuthStateStore {
 
     const writeRow = (keyId: string, value: any) => enqueue(async () => {
       const stored = encryptValue(
-        this.key, tenantId, keyId, JSON.stringify(value, BufferJSON.replacer),
+        this.key, tenantId, keyId, JSON.stringify(value, BufferJSON.replacer), sid,
       );
-      await this.db.run(this.upsertSql(), tenantId, keyId, stored, nowIso());
+      await this.db.run(this.upsertSql(), tenantId, sid, keyId, stored, nowIso());
     });
 
     const dbRef = this.db;
+    const store = this;
     const keys = {
       get: async (type: string, ids: string[]) => {
         const data: Record<string, any> = {};
@@ -184,21 +278,22 @@ export class AuthStateStore {
         const keyIds = ids.map((id) => rowKey(type, id));
         const placeholders = keyIds.map(() => '?').join(',');
         const rows = await this.db.all(
-          `SELECT key_id, value FROM whatsapp_auth WHERE tenant_id = ? AND key_id IN (${placeholders})`,
-          tenantId, ...keyIds,
+          `SELECT key_id, value FROM whatsapp_auth
+           WHERE tenant_id = ? AND session_id = ? AND key_id IN (${placeholders})`,
+          tenantId, sid, ...keyIds,
         ).catch(() => []);
         for (const row of rows) {
           const id = String(row.key_id).slice(type.length + 1);
           try {
-            let value = JSON.parse(
-              decryptValue(this.key, tenantId, row.key_id, row.value), BufferJSON.reviver,
-            );
+            const { plaintext, legacy } = store.decryptStored(tenantId, sid, row.key_id, row.value);
+            if (legacy) await store.rewriteLegacy(tenantId, sid, row.key_id, plaintext);
+            let value = JSON.parse(plaintext, BufferJSON.reviver);
             if (type === 'app-state-sync-key' && value) {
               value = proto.Message.AppStateSyncKeyData.fromObject(value);
             }
             if (value !== null && value !== undefined) data[id] = value;
           } catch {
-            console.error('stored WhatsApp key could not be decrypted for tenant', tenantId);
+            console.error('stored WhatsApp key could not be decrypted for tenant', tenantId, 'session', sid);
           }
         }
         return data;
@@ -211,12 +306,13 @@ export class AuthStateStore {
               const keyId = rowKey(type, id);
               if (value) {
                 const stored = encryptValue(
-                  this.key, tenantId, keyId, JSON.stringify(value, BufferJSON.replacer),
+                  this.key, tenantId, keyId, JSON.stringify(value, BufferJSON.replacer), sid,
                 );
-                await tx.run(this.upsertSql(), tenantId, keyId, stored, nowIso());
+                await tx.run(this.upsertSql(), tenantId, sid, keyId, stored, nowIso());
               } else {
                 await tx.run(
-                  'DELETE FROM whatsapp_auth WHERE tenant_id = ? AND key_id = ?', tenantId, keyId,
+                  'DELETE FROM whatsapp_auth WHERE tenant_id = ? AND session_id = ? AND key_id = ?',
+                  tenantId, sid, keyId,
                 );
               }
             }
@@ -226,7 +322,8 @@ export class AuthStateStore {
       clear: async () => enqueue(async () => {
         // Match useMultiFileAuthState: clear signal keys, keep creds.
         await this.db.run(
-          'DELETE FROM whatsapp_auth WHERE tenant_id = ? AND key_id <> ?', tenantId, CREDS_KEY,
+          'DELETE FROM whatsapp_auth WHERE tenant_id = ? AND session_id = ? AND key_id <> ?',
+          tenantId, sid, CREDS_KEY,
         );
       }),
       list: async function* (this: any, type: string) {
@@ -238,7 +335,7 @@ export class AuthStateStore {
         }
       },
       listIds: async function* (type: string) {
-        const rows = await dbAllPrefix(dbRef, tenantId, type);
+        const rows = await dbAllPrefix(dbRef, tenantId, sid, type);
         for (const row of rows) yield String(row.key_id).slice(type.length + 1);
       },
     };
@@ -252,9 +349,9 @@ export class AuthStateStore {
   }
 }
 
-async function dbAllPrefix(db: Database, tenantId: string, type: string) {
+async function dbAllPrefix(db: Database, tenantId: string, sessionId: string, type: string) {
   return db.all(
-    'SELECT key_id FROM whatsapp_auth WHERE tenant_id = ? AND key_id LIKE ?',
-    tenantId, `${type}/%`,
+    'SELECT key_id FROM whatsapp_auth WHERE tenant_id = ? AND session_id = ? AND key_id LIKE ?',
+    tenantId, sessionId, `${type}/%`,
   ).catch(() => []);
 }

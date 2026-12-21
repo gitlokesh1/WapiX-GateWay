@@ -458,3 +458,6 @@ pre { overflow-x: auto; max-width: 100%; }
   display: inline-flex; align-items: center; min-height: 44px; padding: 0 8px;
   font-weight: 600; color: #5b00e6;
 }
+
+/* Session card QR/pairing tabs: comfortable tap targets */
+.wapix-session-tabs .ant-tabs-tab { min-height: 44px; padding-block: 10px; }

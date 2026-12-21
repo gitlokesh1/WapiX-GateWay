@@ -361,8 +361,10 @@ test('pairing code: validation, auth, disabled, stubbed socket, rate limit', asy
 
     // Stub a ready (qr-state) socket: no real WhatsApp involved.
     const tenantId = a.tenant.id;
-    (sessions as any).sessions.set(tenantId, {
-      tenantId, status: 'qr', registered: false, intentionalClose: false, reconnectAttempts: 0,
+    const defaultA = await sessions.ensureDefaultSession(tenantId);
+    (sessions as any).sessions.set(defaultA.id, {
+      id: defaultA.id, tenantId, name: 'Default', externalId: null, isDefault: true,
+      status: 'qr', registered: false, intentionalClose: false, reconnectAttempts: 0,
       sock: { requestPairingCode: async (phone: string) => { assert.equal(phone, '919999999999'); return 'ABCD1234'; } },
     });
     let res = await post({ phone: '+91 99999 99999' }, a.token);
@@ -377,8 +379,10 @@ test('pairing code: validation, auth, disabled, stubbed socket, rate limit', asy
 
     // Already connected -> 409
     const b = await register(base, 'pair2@test.com');
-    (sessions as any).sessions.set(b.tenant.id, {
-      tenantId: b.tenant.id, status: 'open', registered: true, intentionalClose: false, reconnectAttempts: 0,
+    const defaultB = await sessions.ensureDefaultSession(b.tenant.id);
+    (sessions as any).sessions.set(defaultB.id, {
+      id: defaultB.id, tenantId: b.tenant.id, name: 'Default', externalId: null, isDefault: true,
+      status: 'open', registered: true, intentionalClose: false, reconnectAttempts: 0,
       sock: { requestPairingCode: async () => 'XXXX0000' },
     });
     res = await post({ phone: '919999999999' }, b.token);
@@ -392,15 +396,18 @@ test('pairing code: validation, auth, disabled, stubbed socket, rate limit', asy
 });
 
 test('pairing code: not-ready socket times out cleanly (503, no hang)', async () => {
-  const { close, sessions } = await boot();
+  const { base, close, sessions } = await boot();
   try {
+    const a = await register(base, 'pair-timeout@test.com');
+    const def = await sessions.ensureDefaultSession(a.tenant.id);
     (sessions as any).pairingWaitMs = 300;
-    (sessions as any).sessions.set('tenant-x', {
-      tenantId: 'tenant-x', status: 'connecting', registered: false, intentionalClose: false, reconnectAttempts: 0,
+    (sessions as any).sessions.set(def.id, {
+      id: def.id, tenantId: a.tenant.id, name: 'Default', externalId: null, isDefault: true,
+      status: 'connecting', registered: false, intentionalClose: false, reconnectAttempts: 0,
       sock: { requestPairingCode: async () => 'ABCD1234' },
     });
     await assert.rejects(
-      () => sessions.requestPairingCode('tenant-x', '919999999999'),
+      () => sessions.requestPairingCode(a.tenant.id, '919999999999'),
       (err: any) => err.status === 503,
     );
   } finally { await close(); }
@@ -438,11 +445,12 @@ test('sendText passes empty options object to wrapped socket', async () => {
   const { close, sessions } = await boot();
   try {
     let seen: any[] = [];
-    (sessions as any).sessions.set('tenant-send', {
-      tenantId: 'tenant-send', status: 'open', intentionalClose: false, reconnectAttempts: 0,
+    (sessions as any).sessions.set('session-send', {
+      id: 'session-send', tenantId: 'tenant-send', name: 'Default', externalId: null, isDefault: true,
+      status: 'open', intentionalClose: false, reconnectAttempts: 0,
       sock: { sendMessage: async (...args: any[]) => { seen = args; return { key: { id: 'MID9' } }; } },
     });
-    const id = await sessions.sendText('tenant-send', '918888888888', 'namaste');
+    const id = await sessions.sendTextViaSession('session-send', '918888888888', 'namaste');
     assert.equal(id, 'MID9');
     assert.deepEqual(seen, ['918888888888@s.whatsapp.net', { text: 'namaste' }, {}]);
   } finally { await close(); }
@@ -754,13 +762,17 @@ test('session restart + boot restore use stored auth without pairing; logout cle
 
     // Seed a registered stored session, as if paired before a restart.
     const store = new AuthStateStore(db, config.sessionEncryptionKey);
-    const seeded = await store.load(a.tenant.id);
+    const defaultRow = await db.get(
+      'SELECT id FROM sessions WHERE tenant_id = ? AND is_default = 1', a.tenant.id,
+    );
+    assert.ok(defaultRow?.id, 'register creates a default session');
+    const seeded = await store.load(a.tenant.id, defaultRow.id);
     seeded.state.creds.registered = true;
     seeded.state.creds.me = { id: '919999999999:1@s.whatsapp.net', name: 'Biz' };
     await seeded.saveCreds();
     await db.run(
-      "INSERT INTO sessions (tenant_id, status, phone, updated_at) VALUES (?,?,?,?)",
-      a.tenant.id, 'open', '919999999999', new Date().toISOString(),
+      "UPDATE sessions SET status = 'open', phone = ?, updated_at = ? WHERE id = ?",
+      '919999999999', new Date().toISOString(), defaultRow.id,
     );
 
     const sockets: any[] = [];
@@ -785,7 +797,7 @@ test('session restart + boot restore use stored auth without pairing; logout cle
     const manager = makeManager();
     try {
       const restored = await manager.restoreAll(2, 0);
-      assert.deepEqual(restored, [a.tenant.id]);
+      assert.deepEqual(restored, [defaultRow.id]); // session ids, not tenant ids
       assert.equal(sockets.length, 1);
       assert.equal(sockets[0].auth.creds.registered, true);
       sockets[0].ev.emit('connection.update', { connection: 'open' });

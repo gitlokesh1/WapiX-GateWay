@@ -77,6 +77,45 @@ export function AdminOverviewPage() {
   );
 }
 
+
+function CustomLimitsEditor({ row, onSaved }: { row: AdminTenant; onSaved: () => Promise<void> }) {
+  const { t } = useLang();
+  const [msgLimit, setMsgLimit] = useState<number | null>(row.custom_message_limit ?? null);
+  const [sessionLimit, setSessionLimit] = useState<number | null>(row.custom_max_sessions ?? null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    setMsgLimit(row.custom_message_limit ?? null);
+    setSessionLimit(row.custom_max_sessions ?? null);
+  }, [row.custom_message_limit, row.custom_max_sessions]);
+  const save = async () => {
+    setSaving(true);
+    try {
+      await api.adminSetCustomLimits(row.id, msgLimit, sessionLimit);
+      message.success(t('customLimitsSaved', { name: row.name }));
+      await onSaved();
+    } catch (err: any) { message.error(err.message); }
+    finally { setSaving(false); }
+  };
+  return (
+    <Space direction="vertical" size={6} style={{ width: '100%', marginTop: 8 }}>
+      <Text strong style={{ fontSize: 12 }}>{t('customLimitsTitle')}</Text>
+      <Text type="secondary" style={{ fontSize: 12 }}>{t('customMessageLimit')}</Text>
+      <InputNumber value={msgLimit ?? undefined} min={1} max={100000000} step={1000}
+        placeholder={t('customLimitDefaultHint')} aria-label={t('customMessageLimit')}
+        style={{ width: '100%', minHeight: 44 }}
+        onChange={(v) => setMsgLimit(v ?? null)} />
+      <Text type="secondary" style={{ fontSize: 12 }}>{t('customSessionLimit')}</Text>
+      <InputNumber value={sessionLimit ?? undefined} min={1} max={100000}
+        placeholder={t('customLimitDefaultHint')} aria-label={t('customSessionLimit')}
+        style={{ width: '100%', minHeight: 44 }}
+        onChange={(v) => setSessionLimit(v ?? null)} />
+      <Button type="primary" loading={saving} style={{ minHeight: 44 }} onClick={save}>
+        {t('saveCustomLimits')}
+      </Button>
+    </Space>
+  );
+}
+
 export function AdminCustomersPage() {
   const { t, lang } = useLang();
   const [page, setPage] = useState(1);
@@ -139,7 +178,7 @@ export function AdminCustomersPage() {
           onClick={() => { setAppliedSearch(search.trim()); setPage(1); }}>{t('search')}</Button>
         <Button icon={<ReloadOutlined />} onClick={reload}>{t('refresh')}</Button>
       </div>
-      <Table rowKey="id" loading={loading} dataSource={rows} scroll={{ x: 1020 }}
+      <Table rowKey="id" loading={loading} dataSource={rows} scroll={{ x: 940 }}
         locale={{ emptyText: (
           <Empty description={appliedSearch
             ? t('noCustomersMatch', { q: appliedSearch })
@@ -156,7 +195,7 @@ export function AdminCustomersPage() {
           onChange: (p, ps) => { setPage(p); setPageSize(ps); },
         }}
         columns={[
-          { title: t('colBusiness'), dataIndex: 'name', width: 260,
+          { title: t('colBusiness'), dataIndex: 'name', width: 200,
             render: (v: string, row: AdminTenant) => (
               <Space direction="vertical" size={0}>
                 <Text strong style={{ overflowWrap: 'anywhere' }}>{v}</Text>
@@ -164,30 +203,46 @@ export function AdminCustomersPage() {
                 {row.owner_role === 'admin' && <Tag color="gold">{t('adminTag')}</Tag>}
               </Space>
             ) },
-          { title: t('colPlan'), dataIndex: 'plan', width: 140, render: (_: string, row: AdminTenant) => (
-            <Select value={row.plan} style={{ width: 120 }} loading={savingId === row.id}
-              onChange={(plan) => changePlan(row, plan)}
-              options={[
-                { value: 'free', label: 'Free' },
-                { value: 'basic', label: 'Basic' },
-                { value: 'pro', label: 'Pro' },
-              ]} />
+          { title: t('colPlan'), dataIndex: 'plan', width: 200, render: (_: string, row: AdminTenant) => (
+            <div style={{ minWidth: 170 }}>
+              <Select value={row.plan} style={{ width: '100%', minHeight: 44 }} loading={savingId === row.id}
+                onChange={(plan) => changePlan(row, plan)}
+                options={[
+                  { value: 'free', label: 'Free' },
+                  { value: 'basic', label: 'Basic' },
+                  { value: 'pro', label: 'Pro' },
+                  { value: 'custom', label: 'Custom' },
+                ]} />
+              {row.plan === 'custom' && <CustomLimitsEditor row={row} onSaved={reload} />}
+            </div>
           ) },
-          { title: t('usageThisMonth'), width: 190, render: (_: unknown, row: AdminTenant) => (
+          { title: t('usageThisMonth'), width: 160, render: (_: unknown, row: AdminTenant) => (
             <div style={{ minWidth: 140 }}>
               <Text>{row.used_this_month.toLocaleString('en-IN')} / {row.monthly_limit.toLocaleString('en-IN')}</Text>
               <Progress size="small"
                 percent={Math.min(100, Math.round((row.used_this_month / Math.max(1, row.monthly_limit)) * 100))} />
             </div>
           ) },
-          { title: 'WhatsApp', width: 140, render: (_: unknown, row: AdminTenant) => (
-            <Space direction="vertical" size={0}>
-              <StatusTag status={row.session_status} />
-              {row.session_phone && <Text type="secondary">{row.session_phone}</Text>}
-            </Space>
+          { title: t('colSessions'), width: 140, render: (_: unknown, row: AdminTenant) => (
+            row.session_count !== undefined ? (
+              <Space direction="vertical" size={4}>
+                <Tag color={(row.connected_sessions ?? 0) > 0 ? 'green' : 'default'}
+                  style={{ fontSize: 13, padding: '2px 10px' }}>
+                  {t('sessionsConnectedCount', {
+                    connected: row.connected_sessions ?? 0, total: row.session_count,
+                  })}
+                </Tag>
+                {row.session_phone && <Text type="secondary">{row.session_phone}</Text>}
+              </Space>
+            ) : (
+              <Space direction="vertical" size={0}>
+                <StatusTag status={row.session_status} />
+                {row.session_phone && <Text type="secondary">{row.session_phone}</Text>}
+              </Space>
+            )
           ) },
-          { title: t('colJoined'), dataIndex: 'created_at', width: 180, render: formatDate },
-          { title: t('colDisabled'), width: 110, render: (_: unknown, row: AdminTenant) => (
+          { title: t('colJoined'), dataIndex: 'created_at', width: 140, render: formatDate },
+          { title: t('colDisabled'), width: 90, render: (_: unknown, row: AdminTenant) => (
             <Switch checked={row.disabled} loading={savingId === row.id}
               checkedChildren={t('switchOff')} unCheckedChildren={t('switchOn')}
               onChange={(checked) => changeDisabled(row, checked)} />
@@ -209,9 +264,28 @@ const RISK_COLORS: Record<string, string> = {
   low: 'green', medium: 'gold', high: 'orange', critical: 'red',
 };
 
+interface FlatHealthRow {
+  key: string;
+  tenant: MiddlewareHealthRow;
+  sessionId: string | null; // null = legacy fallback row (pause via tenant endpoint)
+  sessionName: string | null;
+  externalId: string | null;
+  isDefault: boolean;
+  storedStatus: string;
+  phone: string | null;
+  live: boolean;
+  status: string;
+  paused: boolean;
+  risk: string | null;
+  riskScore: number | null;
+  riskReasons: string[];
+  warmUp: MiddlewareHealthRow['warmUp'];
+  rateLimiter: MiddlewareHealthRow['rateLimiter'];
+}
+
 export function AdminCustomerHealthPage() {
   const navigate = useNavigate();
-  const { t, lang } = useLang();
+  const { t } = useLang();
   const [health, setHealth] = useState<MiddlewareHealthRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -228,35 +302,62 @@ export function AdminCustomerHealthPage() {
   }, []);
   useEffect(() => { reload(); }, [reload]);
 
-  const togglePause = async (row: MiddlewareHealthRow) => {
-    setBusyId(row.tenantId);
+  // One row per WhatsApp session; tenants without sessions[] (older backend)
+  // fall back to the tenant-level fields as a single row.
+  const rows: FlatHealthRow[] = health.flatMap((tenant): FlatHealthRow[] => {
+    if (tenant.sessions && tenant.sessions.length > 0) {
+      return tenant.sessions.map((s) => ({
+        key: `${tenant.tenantId}:${s.sessionId}`,
+        tenant, sessionId: s.sessionId,
+        sessionName: s.name, externalId: s.externalId, isDefault: s.isDefault,
+        storedStatus: s.storedStatus, phone: s.phone, live: s.live,
+        status: s.status, paused: s.paused, risk: s.risk, riskScore: s.riskScore,
+        riskReasons: s.riskReasons ?? [], warmUp: s.warmUp, rateLimiter: s.rateLimiter,
+      }));
+    }
+    return [{
+      key: tenant.tenantId, tenant, sessionId: null,
+      sessionName: null, externalId: null, isDefault: true,
+      storedStatus: tenant.storedStatus, phone: tenant.phone, live: tenant.live,
+      status: tenant.status, paused: tenant.paused, risk: tenant.risk,
+      riskScore: tenant.riskScore, riskReasons: tenant.riskReasons ?? [],
+      warmUp: tenant.warmUp, rateLimiter: tenant.rateLimiter,
+    }];
+  });
+
+  const rowLabel = (row: FlatHealthRow) =>
+    row.sessionName?.trim() || row.externalId || row.phone || row.tenant.name;
+
+  const togglePause = async (row: FlatHealthRow) => {
+    setBusyId(row.key);
     try {
-      await api.adminMiddlewarePause(row.tenantId, !row.paused);
-      message.success(t(row.paused ? 'resumeDone' : 'pauseDone', { name: row.name }));
+      if (row.sessionId) await api.adminMiddlewareSessionPause(row.sessionId, !row.paused);
+      else await api.adminMiddlewarePause(row.tenant.tenantId, !row.paused);
+      message.success(t(row.paused ? 'sessionResumeDone' : 'sessionPauseDone', { name: rowLabel(row) }));
       await reload();
     } catch (err: any) { message.error(err.message); }
     finally { setBusyId(null); }
   };
 
-  const setTenantPreset = async (row: MiddlewareHealthRow, preset: MiddlewarePreset | null) => {
-    setBusyId(row.tenantId);
+  const setTenantPreset = async (row: FlatHealthRow, preset: MiddlewarePreset | null) => {
+    setBusyId(row.key);
     try {
-      await api.adminMiddlewareTenantPreset(row.tenantId, preset);
+      await api.adminMiddlewareTenantPreset(row.tenant.tenantId, preset);
       message.success(preset
-        ? t('presetSetMsg', { name: row.name, preset })
-        : t('presetGlobalMsg', { name: row.name }));
+        ? t('presetSetMsg', { name: row.tenant.name, preset })
+        : t('presetGlobalMsg', { name: row.tenant.name }));
       await reload();
     } catch (err: any) { message.error(err.message); }
     finally { setBusyId(null); }
   };
 
-  // Saare row actions 3-dot menu mein listed hain, table saaf rehti hai.
-  const rowMenu = (row: MiddlewareHealthRow): MenuProps => {
+  // Saare row actions 3-dot menu mein: session Pause/Resume + tenant preset.
+  const rowMenu = (row: FlatHealthRow): MenuProps => {
     const itemStyle = { minHeight: 44, display: 'flex', alignItems: 'center' } as const;
     const presetItem = (value: MiddlewarePreset | null, label: string) => ({
       key: `preset-${value ?? 'global'}`,
       style: itemStyle,
-      icon: (row.middlewarePreset ?? null) === value
+      icon: (row.tenant.middlewarePreset ?? null) === value
         ? <CheckOutlined style={{ color: '#5b00e6' }} />
         : <span style={{ width: 14, display: 'inline-block' }} />,
       label,
@@ -276,7 +377,7 @@ export function AdminCustomerHealthPage() {
         { type: 'divider' },
         {
           key: 'preset-label', style: itemStyle, disabled: true,
-          label: <Text type="secondary">{t('customerPresetMenu')}</Text>,
+          label: <Text type="secondary">{t('tenantPresetMenu')}</Text>,
         },
         presetItem(null, t('globalSettings')),
         presetItem('conservative', t('presetConservative')),
@@ -300,26 +401,38 @@ export function AdminCustomerHealthPage() {
         {t('healthHelp')}
       </Paragraph>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
-        action={<Button size="small" onClick={reload}>{t('retry')}</Button>} />}
+        action={<Button size="small" style={{ minHeight: 44 }} onClick={reload}>{t('retry')}</Button>} />}
       <Card>
-        <Table rowKey="tenantId" loading={loading} dataSource={health} scroll={{ x: 1040 }}
+        <Table rowKey="key" loading={loading} dataSource={rows} scroll={{ x: 960 }}
           pagination={{ pageSize: 20, responsive: true }}
           locale={{ emptyText: <Empty description={t('noCustomers')} /> }}
           columns={[
-            { title: t('colCustomer'), width: 230, render: (_: unknown, row: MiddlewareHealthRow) => (
+            { title: t('colCustomer'), width: 220, render: (_: unknown, row: FlatHealthRow) => (
               <Space direction="vertical" size={0}>
-                <Text strong style={{ overflowWrap: 'anywhere' }}>{row.name}</Text>
-                <Text type="secondary" style={{ overflowWrap: 'anywhere' }}>{row.ownerEmail}</Text>
+                <Text strong style={{ overflowWrap: 'anywhere' }}>{row.tenant.name}</Text>
+                <Text type="secondary" style={{ overflowWrap: 'anywhere' }}>{row.tenant.ownerEmail}</Text>
+                <Space wrap size={4} style={{ marginTop: 4 }}>
+                  {(row.sessionName || row.externalId) && (
+                    <Text style={{ overflowWrap: 'anywhere' }}>
+                      {row.sessionName || row.externalId}
+                    </Text>
+                  )}
+                  {row.isDefault && row.sessionId && <Tag color="purple">{t('defaultBadge')}</Tag>}
+                </Space>
+                {row.sessionName && row.externalId && (
+                  <Text type="secondary" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>{row.externalId}</Text>
+                )}
+                {row.phone && <Text type="secondary">{row.phone}</Text>}
               </Space>
             ) },
-            { title: 'WhatsApp', width: 150, render: (_: unknown, row: MiddlewareHealthRow) => (
+            { title: 'WhatsApp', width: 130, render: (_: unknown, row: FlatHealthRow) => (
               <Space direction="vertical" size={4}>
                 <StatusTag status={row.live ? row.status : row.storedStatus} />
                 {row.paused && <Tag color="red">{t('pausedByAdmin')}</Tag>}
                 {!row.live && <Text type="secondary" style={{ fontSize: 12 }}>{t('noLiveSession')}</Text>}
               </Space>
             ) },
-            { title: t('colBanRisk'), width: 170, render: (_: unknown, row: MiddlewareHealthRow) => (
+            { title: t('colBanRisk'), width: 150, render: (_: unknown, row: FlatHealthRow) => (
               row.risk ? (
                 <Space direction="vertical" size={0}>
                   <Tag color={RISK_COLORS[row.risk] ?? 'default'}>
@@ -331,7 +444,7 @@ export function AdminCustomerHealthPage() {
                 </Space>
               ) : <Text type="secondary">—</Text>
             ) },
-            { title: t('colWarmUp'), width: 150, render: (_: unknown, row: MiddlewareHealthRow) => (
+            { title: t('colWarmUp'), width: 120, render: (_: unknown, row: FlatHealthRow) => (
               row.warmUp ? (
                 <Text>
                   {row.warmUp.phase === 'graduated'
@@ -340,7 +453,7 @@ export function AdminCustomerHealthPage() {
                 </Text>
               ) : <Text type="secondary">—</Text>
             ) },
-            { title: t('colRateUsage'), width: 190, render: (_: unknown, row: MiddlewareHealthRow) => (
+            { title: t('colRateUsage'), width: 160, render: (_: unknown, row: FlatHealthRow) => (
               row.rateLimiter ? (
                 <Text>
                   {t('rateUsageText', {
@@ -351,17 +464,17 @@ export function AdminCustomerHealthPage() {
                 </Text>
               ) : <Text type="secondary">—</Text>
             ) },
-            { title: t('colCustomerPreset'), width: 150, render: (_: unknown, row: MiddlewareHealthRow) => (
-              row.middlewarePreset
-                ? <Tag color="purple">{row.middlewarePreset}</Tag>
+            { title: t('colCustomerPreset'), width: 120, render: (_: unknown, row: FlatHealthRow) => (
+              row.tenant.middlewarePreset
+                ? <Tag color="purple">{row.tenant.middlewarePreset}</Tag>
                 : <Text type="secondary">{t('globalSettings')}</Text>
             ) },
-            { title: '', width: 64, fixed: 'right', render: (_: unknown, row: MiddlewareHealthRow) => (
+            { title: '', width: 56, fixed: 'right', render: (_: unknown, row: FlatHealthRow) => (
               <Dropdown menu={rowMenu(row)} trigger={['click']} placement="bottomRight"
                 getPopupContainer={() => document.body}>
-                <Button type="text" aria-label={t('actionsFor', { name: row.name })}
+                <Button type="text" aria-label={t('actionsFor', { name: rowLabel(row) })}
                   icon={<EllipsisOutlined style={{ fontSize: 22 }} />}
-                  loading={busyId === row.tenantId}
+                  loading={busyId === row.key}
                   style={{ minWidth: 44, minHeight: 44 }} />
               </Dropdown>
             ) },

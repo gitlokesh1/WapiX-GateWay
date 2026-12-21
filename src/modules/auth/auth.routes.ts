@@ -33,6 +33,17 @@ export function authRoutes(config: Config, db: Database) {
           userId, email, passwordHash, role, nowIso());
         await tx.run("INSERT INTO tenants (id, user_id, name, plan_id, created_at) VALUES (?,?,?,'free',?)",
           tenantId, userId, businessName, nowIso());
+        // Every tenant starts with a default WhatsApp session (the legacy
+        // single-session endpoints target it). Existing tenants get theirs
+        // lazily on first session/send/status call.
+        const now = nowIso();
+        await tx.run(
+          `INSERT INTO sessions
+             (id, tenant_id, name, external_id, is_default, status, phone,
+              created_at, updated_at, last_connected_at)
+           VALUES (?,?, 'Default', NULL, 1, 'closed', NULL, ?, ?, NULL)`,
+          newId(), tenantId, now, now,
+        );
       });
     } catch (err: any) {
       if (err?.code === '23505' || /UNIQUE|unique/.test(err?.message ?? '')) throw new HttpError(409, 'Email already registered');

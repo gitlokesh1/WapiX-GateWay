@@ -5,9 +5,10 @@ import type { Config } from '../../config/env.js';
 import type { Database } from '../../db/database.js';
 import { newId, nowIso } from '../../lib/crypto.js';
 import { HttpError } from '../../lib/errors.js';
+import { getEffectiveLimits } from '../../lib/plan-limits.js';
 import { asyncRoute, requireJwtOrApiKey } from '../../middleware/auth.js';
 import type { MessageQueue } from '../../queue/message-queue.js';
-import type { SessionManager } from '../sessions/session-manager.js';
+import { SessionError, type SessionManager } from '../sessions/session-manager.js';
 
 /** Normalize to international digits (country code + number), e.g. 919999999999. */
 export function normalizePhone(raw: string): string | null {
@@ -31,9 +32,20 @@ export const sendMessageSchema = z.object({
   text: z.string().min(1).max(4096),
   // Safety rule: only people who opted in / messaged first. No cold bulk.
   recipientOptIn: z.literal(true),
+  // Which WhatsApp session (number) sends. Omit both = default session.
+  // Both present must refer to the same session.
+  sessionId: z.string().trim().min(1).max(128).optional(),
+  externalId: z.string().trim().min(1).max(128).optional(),
 }).strict();
 
-const MESSAGE_COLUMNS = 'id, recipient, text, status, provider_message_id, error, attempts, created_at, updated_at';
+// session_name / session_external_id come from a LEFT JOIN so messages
+// sent before multi-session (session_id NULL) or via a since-deleted
+// session still list fine, with null session fields.
+const MESSAGE_COLUMNS = `m.id, m.session_id, s.name AS session_name,
+  s.external_id AS session_external_id, m.recipient, m.text, m.status,
+  m.provider_message_id, m.error, m.attempts, m.created_at, m.updated_at`;
+const MESSAGE_FROM = `FROM messages m
+  LEFT JOIN sessions s ON s.id = m.session_id AND s.tenant_id = m.tenant_id`;
 
 export function messageRoutes(config: Config, db: Database, sessions: SessionManager, queue: MessageQueue) {
   const router = Router();
@@ -46,55 +58,78 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
       throw new HttpError(400, 'Invalid input. recipientOptIn=true is required (opt-in recipients only)', parsed.error.flatten());
     }
     const tenantId = req.tenantId!;
-    const { to, text } = parsed.data;
+    const { to, text, sessionId, externalId } = parsed.data;
     const tenantRow = await db.get('SELECT disabled FROM tenants WHERE id = ?', tenantId);
     if (tenantRow?.disabled) throw new HttpError(403, 'This account is disabled. Contact support.');
+
+    // Resolve the sending session first: the idempotency hash binds the
+    // resolved session, so replaying via sessionId vs externalId of the
+    // same session is the same payload, and another session is not.
+    let session;
+    try {
+      session = await sessions.resolveSession(tenantId, { sessionId, externalId });
+    } catch (err) {
+      if (err instanceof SessionError) throw new HttpError(err.status, err.message);
+      throw err;
+    }
 
     const idempotencyKey = req.header('idempotency-key') ?? null;
     if (idempotencyKey !== null && !/^[a-zA-Z0-9_-]{8,128}$/.test(idempotencyKey)) {
       throw new HttpError(400, 'Idempotency-Key must be 8-128 chars [A-Za-z0-9_-]');
     }
-    const requestHash = crypto.createHash('sha256').update(JSON.stringify({ to, text })).digest('hex');
+    const requestHash = crypto.createHash('sha256')
+      .update(JSON.stringify({ to, text, sessionId: session.id, externalId: session.external_id }))
+      .digest('hex');
 
     // Idempotent replay: same key + same payload returns the original message.
     if (idempotencyKey) {
       const existing = await db.get(
-        'SELECT id, status, request_hash FROM messages WHERE tenant_id = ? AND idempotency_key = ?',
+        'SELECT id, status, session_id, request_hash FROM messages WHERE tenant_id = ? AND idempotency_key = ?',
         tenantId, idempotencyKey,
       );
       if (existing) {
         if (existing.request_hash !== requestHash) {
           throw new HttpError(409, 'Idempotency-Key already used with a different payload');
         }
-        return res.status(200).json({ ok: true, messageId: existing.id, status: existing.status, idempotentReplay: true });
+        return res.status(200).json({
+          ok: true, messageId: existing.id, status: existing.status,
+          sessionId: existing.session_id ?? session.id, idempotentReplay: true,
+        });
       }
     }
 
+    const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
+    const usedThisMonth = async (handle: { get: Database['get'] }) => (await handle.get(
+      `SELECT COUNT(*) AS c FROM messages WHERE tenant_id = ? AND created_at >= ?
+       AND status IN ('queued','sending','sent')`,
+      tenantId, monthStart.toISOString(),
+    )).c;
+
     // Fast plan-limit pre-check (authoritative check is in the transaction below).
     {
-      const tenant = await db.get(
-        `SELECT p.monthly_message_limit AS lim FROM tenants t JOIN plans p ON p.id = t.plan_id WHERE t.id = ?`,
-        tenantId,
-      );
-      const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
-      const used = (await db.get(
-        `SELECT COUNT(*) AS c FROM messages WHERE tenant_id = ? AND created_at >= ?
-         AND status IN ('queued','sending','sent')`,
-        tenantId, monthStart.toISOString(),
-      )).c;
-      if (tenant && used >= tenant.lim) throw new HttpError(429, 'Monthly message limit reached for your plan');
+      const limits = await getEffectiveLimits(db, tenantId);
+      if (limits && (await usedThisMonth(db)) >= limits.messageLimit) {
+        throw new HttpError(429, 'Monthly message limit reached for your plan');
+      }
     }
 
-    if (!sessions.isOpen(tenantId)) {
+    if (!sessions.isOpenSession(session.id)) {
       const id = newId();
       const now = nowIso();
       try {
         await db.run(
-          "INSERT INTO messages (id, tenant_id, recipient, text, status, error, idempotency_key, request_hash, created_at, updated_at) VALUES (?,?,?,?,'failed','WhatsApp session is not connected',?,?,?,?)",
-          id, tenantId, to, text, idempotencyKey, requestHash, now, now,
+          `INSERT INTO messages
+             (id, tenant_id, session_id, recipient, text, status, error,
+              idempotency_key, request_hash, created_at, updated_at)
+           VALUES (?,?,?,?,?,'failed','WhatsApp session is not connected',?,?,?,?)`,
+          id, tenantId, session.id, to, text, idempotencyKey, requestHash, now, now,
         );
       } catch { /* idempotency race: another request won; fall through to 409 */ }
-      throw new HttpError(409, 'WhatsApp session is not connected. Connect via POST /api/sessions/connect and scan QR first', { messageId: id });
+      throw new HttpError(
+        409,
+        'WhatsApp session is not connected. Connect via POST /api/sessions/connect and scan QR first',
+        { messageId: id, sessionId: session.id },
+      );
     }
 
     // Plan-limit check + insert in one transaction: no race past the limit.
@@ -104,26 +139,22 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
       // Serialize concurrent sends for this tenant so the limit check+insert
       // cannot race past the plan limit (advisory lock on PostgreSQL).
       await tx.lockKey(`send:${tenantId}`);
-      const tenant = await tx.get(
-        `SELECT p.monthly_message_limit AS lim FROM tenants t JOIN plans p ON p.id = t.plan_id WHERE t.id = ?`,
-        tenantId,
-      );
-      if (!tenant) throw new HttpError(404, 'Tenant not found');
-      const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
-      const used = (await db.get(
-        `SELECT COUNT(*) AS c FROM messages WHERE tenant_id = ? AND created_at >= ?
-         AND status IN ('queued','sending','sent')`,
-        tenantId, monthStart.toISOString(),
-      )).c;
-      if (used >= tenant.lim) throw new HttpError(429, 'Monthly message limit reached for your plan');
-      await db.run(
-        "INSERT INTO messages (id, tenant_id, recipient, text, status, idempotency_key, request_hash, created_at, updated_at) VALUES (?,?,?,?,'queued',?,?,?,?)",
-        id, tenantId, to, text, idempotencyKey, requestHash, now, now,
+      const limits = await getEffectiveLimits(tx, tenantId);
+      if (!limits) throw new HttpError(404, 'Tenant not found');
+      if ((await usedThisMonth(tx)) >= limits.messageLimit) {
+        throw new HttpError(429, 'Monthly message limit reached for your plan');
+      }
+      await tx.run(
+        `INSERT INTO messages
+           (id, tenant_id, session_id, recipient, text, status,
+            idempotency_key, request_hash, created_at, updated_at)
+         VALUES (?,?,?,?,?,'queued',?,?,?,?)`,
+        id, tenantId, session.id, to, text, idempotencyKey, requestHash, now, now,
       );
     });
 
-    queue.enqueue(id, tenantId, to, text);
-    res.status(202).json({ ok: true, messageId: id, status: 'queued' });
+    queue.enqueue(id, tenantId, session.id, to, text);
+    res.status(202).json({ ok: true, messageId: id, status: 'queued', sessionId: session.id });
   }));
 
   router.get('/messages', requireJwtOrApiKey(config, db), asyncRoute(async (req, res) => {
@@ -134,11 +165,14 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
     }).safeParse(req.query);
     if (!parsed.success) throw new HttpError(400, 'Invalid pagination/status');
     const { limit, offset, status } = parsed.data;
-    const where = status ? 'tenant_id = ? AND status = ?' : 'tenant_id = ?';
+    const where = status ? 'm.tenant_id = ? AND m.status = ?' : 'm.tenant_id = ?';
     const params: any[] = status ? [req.tenantId, status] : [req.tenantId];
-    const total = (await db.get(`SELECT COUNT(*) AS c FROM messages WHERE ${where}`, ...params)).c;
+    const total = (await db.get(
+      `SELECT COUNT(*) AS c FROM messages m WHERE ${where}`, ...params,
+    )).c;
     const messages = await db.all(
-      `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+      `SELECT ${MESSAGE_COLUMNS} ${MESSAGE_FROM}
+       WHERE ${where} ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?`,
       ...params, limit, offset,
     );
     res.json({ messages, pagination: { limit, offset, total } });
@@ -146,7 +180,8 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
 
   router.get('/messages/:id', requireJwtOrApiKey(config, db), asyncRoute(async (req, res) => {
     const message = await db.get(
-      `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE id = ? AND tenant_id = ?`,
+      `SELECT ${MESSAGE_COLUMNS} ${MESSAGE_FROM}
+       WHERE m.id = ? AND m.tenant_id = ?`,
       req.params.id, req.tenantId,
     );
     if (!message) throw new HttpError(404, 'Message not found');
