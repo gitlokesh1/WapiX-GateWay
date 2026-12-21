@@ -4,7 +4,7 @@ import {
 } from '@ant-design/icons';
 import { Button, Card, Col, Collapse, Layout, Row, Space, Typography } from 'antd';
 import { memo, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { api, type Plan } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import CodeWindow from '../components/CodeWindow';
@@ -187,6 +187,14 @@ export default function LandingPage() {
             ))}
           </Row>
           <CodeWindow />
+          <div style={{ textAlign: 'center', marginTop: 16 }}>
+            <Link to="/docs" style={{
+              display: 'inline-flex', alignItems: 'center', minHeight: 44,
+              fontWeight: 600, color: '#5b00e6',
+            }}>
+              {t('viewApiDocs')} →
+            </Link>
+          </div>
         </section>
 
         <section id="pricing" style={{
@@ -242,6 +250,14 @@ export default function LandingPage() {
 
       <Footer style={{ textAlign: 'center', background: '#fafafa', padding: '32px 24px' }}>
         <Logo height={28} />
+        <div>
+          <Link to="/docs" style={{
+            display: 'inline-flex', alignItems: 'center', minHeight: 44,
+            fontWeight: 600, color: '#5b00e6',
+          }}>
+            {t('apiDocs')}
+          </Link>
+        </div>
         <Paragraph style={{
           color: SECONDARY, lineHeight: 1.6, maxWidth: 640,
           margin: '12px auto 0',

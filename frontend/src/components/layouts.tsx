@@ -1,5 +1,5 @@
 import {
-  ApiOutlined, ControlOutlined, DashboardOutlined, HeartOutlined, KeyOutlined, LogoutOutlined, MenuOutlined,
+  ApiOutlined, BookOutlined, ControlOutlined, DashboardOutlined, HeartOutlined, KeyOutlined, LogoutOutlined, MenuOutlined,
   MessageOutlined, QrcodeOutlined, SendOutlined, SettingOutlined, ShopOutlined,
   TeamOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -43,6 +43,7 @@ function Shell({ admin, children }: { admin?: boolean; children: React.ReactNode
     { key: '/app/messages', icon: <MessageOutlined />, label: <Link to="/app/messages">{t('messages')}</Link> },
     { key: '/app/webhook', icon: <ApiOutlined />, label: <Link to="/app/webhook">{t('webhook')}</Link> },
     { key: '/app/plans', icon: <ShopOutlined />, label: <Link to="/app/plans">{t('plans')}</Link> },
+    { key: '/docs', icon: <BookOutlined />, label: <Link to="/docs">{t('apiDocs')}</Link> },
     ...(user?.role === 'admin'
       ? [{ key: '/admin', icon: <SettingOutlined />, label: <Link to="/admin">WapiX Admin</Link> }]
       : []),

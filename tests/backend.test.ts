@@ -820,3 +820,25 @@ test('session restart + boot restore use stored auth without pairing; logout cle
     } finally { await manager.shutdown(); }
   } finally { await close(); }
 });
+
+test('openapi.json: public 3.1 spec, customer routes only, no admin paths', async () => {
+  const { base, close } = await boot();
+  try {
+    const res = await fetch(`${base}/openapi.json`);
+    assert.equal(res.status, 200);
+    const spec = await res.json();
+    assert.match(spec.openapi, /^3\.1\./);
+    assert.ok(spec.paths['/api/send-message']?.post, 'send-message documented');
+    assert.ok(spec.paths['/api/sessions/pairing-code']?.post, 'pairing-code documented');
+    assert.ok(spec.paths['/api/tenant/webhook']?.put, 'webhook PUT documented');
+    assert.equal(spec.paths['/api/tenant/webhook']?.get, undefined, 'no invented GET webhook');
+    assert.ok(spec.components.securitySchemes.ApiKeyAuth, 'ApiKeyAuth scheme present');
+    assert.equal(spec.components.securitySchemes.ApiKeyAuth.name, 'x-api-key');
+    assert.ok(spec.components.securitySchemes.BearerAuth, 'BearerAuth scheme present');
+    assert.equal(spec.components.securitySchemes.BearerAuth.scheme, 'bearer');
+    for (const path of Object.keys(spec.paths)) {
+      assert.equal(path.startsWith('/api/admin'), false, `admin path leaked into public spec: ${path}`);
+    }
+    assert.ok(spec.webhooks?.messageReceived?.post, 'incoming webhook documented');
+  } finally { await close(); }
+});

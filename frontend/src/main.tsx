@@ -10,6 +10,9 @@ import { ProtectedRoute } from './components/common';
 import { AdminLayout, DashboardLayout } from './components/layouts';
 // Route-level code splitting: landing visitors don't download dashboard/admin code.
 const LandingPage = lazy(() => import('./pages/LandingPage'));
+// Scalar is heavy (~1.1 MB gzip) — it must stay in this lazy chunk only,
+// never in the main/landing bundle.
+const DocsPage = lazy(() => import('./pages/DocsPage'));
 const LoginPage = lazy(() => import('./pages/AuthPages').then((m) => ({ default: m.LoginPage })));
 const RegisterPage = lazy(() => import('./pages/AuthPages').then((m) => ({ default: m.RegisterPage })));
 const dash = () => import('./pages/dashboard/DashboardPages');
@@ -110,6 +113,7 @@ function App() {
           <Suspense fallback={<div style={{ padding: 64, textAlign: 'center' }}><Spin size="large" /></div>}>
           <Routes>
             <Route path="/" element={<LandingPage />} />
+            <Route path="/docs" element={<DocsPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
 

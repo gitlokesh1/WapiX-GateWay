@@ -143,6 +143,8 @@ pre { overflow-x: auto; max-width: 100%; }
   .wapix-landing-header .ant-select-selection-item, .wapix-header .ant-select-selection-item { font-size: 14px !important; }
   .wapix-header .ant-btn { padding-inline: 8px; }
   .wapix-landing-actions { flex-shrink: 0; }
+  /* Docs header: drop the "API Docs" label so logo + language + back fit */
+  .wapix-docs-title { display: none; }
 }
 
 /* ---- Landing API code window (dark editor card) ---- */

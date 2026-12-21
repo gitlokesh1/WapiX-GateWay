@@ -10,6 +10,7 @@ import { messageRoutes } from './modules/messages/messages.routes.js';
 import { SessionManager } from './modules/sessions/session-manager.js';
 import { sessionRoutes } from './modules/sessions/sessions.routes.js';
 import { tenantRoutes } from './modules/tenants/tenants.routes.js';
+import { openApiSpec } from './docs/openapi.js';
 import { WebhookService } from './modules/webhooks/webhook-service.js';
 import { MessageQueue } from './queue/message-queue.js';
 
@@ -52,6 +53,12 @@ export function createApp(config: Config, opts: { pgPool?: any } = {}) {
   app.use('/api', messageRoutes(config, db, sessions, queue));
   app.use('/api/admin', adminRoutes(config, db, sessions));
   app.use('/api', tenantRoutes(config, db));
+
+  // Public OpenAPI 3.1 spec (customer routes only; no admin paths).
+  app.get('/openapi.json', (_req, res) => {
+    res.set('Cache-Control', 'public, max-age=300');
+    res.json(openApiSpec);
+  });
 
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
   app.use(errorHandler);
