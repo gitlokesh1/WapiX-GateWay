@@ -259,8 +259,46 @@ function SessionCard({ session, onUpdate, onReload, requestPoll }: {
                 children: (
                   <Space direction="vertical" size="middle" style={{ width: '100%' }}>
                     <Paragraph type="secondary" style={{ marginBottom: 0 }}>{t('qrHelp')}</Paragraph>
+                    {session.qrLink && (
+                      <div style={{
+                        background: '#eefaf0', border: '1px solid #bfe8cc',
+                        borderRadius: 16, padding: '28px 20px 24px', textAlign: 'center',
+                      }}>
+                        <div style={{
+                          fontSize: 24, fontWeight: 500, lineHeight: 1.3,
+                          color: '#0a2e1c', marginBottom: 14,
+                        }}>
+                          {t('linkFromPhoneTitle')}
+                        </div>
+                        <Paragraph style={{
+                          color: '#1c6b47', fontSize: 18, lineHeight: 1.45, marginBottom: 24,
+                        }}>
+                          {t('linkFromPhoneText')}
+                        </Paragraph>
+                        <Button href={session.qrLink} rel="noreferrer"
+                          style={{
+                            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10,
+                            width: '100%', minHeight: 60, height: 'auto', padding: '14px 12px',
+                            background: '#00a651', borderColor: '#00a651', color: '#fff',
+                            fontSize: 17, fontWeight: 700, borderRadius: 14,
+                            boxShadow: 'none',
+                            whiteSpace: 'normal', overflowWrap: 'anywhere',
+                          }}>
+                          <svg width="22" height="30" viewBox="0 0 22 30" fill="none" aria-hidden="true"
+                            style={{ flex: '0 0 auto' }}>
+                            <rect x="1.5" y="1.5" width="19" height="27" rx="3.5"
+                              stroke="#fff" strokeWidth="2.4" />
+                            <circle cx="11" cy="24" r="1.6" fill="#fff" />
+                          </svg>
+                          <span>{t('openWhatsAppToLink')}</span>
+                        </Button>
+                      </div>
+                    )}
                     {session.qrDataUrl ? (
                       <div style={{ textAlign: 'center' }}>
+                        {session.qrLink && (
+                          <Paragraph type="secondary" style={{ marginBottom: 8 }}>{t('orScanQr')}</Paragraph>
+                        )}
                         <img src={session.qrDataUrl} alt={t('qrAlt')}
                           style={{ width: 240, maxWidth: '100%', height: 'auto', border: '1px solid #f0f0f0', borderRadius: 8 }} />
                         <Paragraph type="secondary" style={{ marginBottom: 0 }}>

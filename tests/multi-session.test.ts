@@ -1093,3 +1093,78 @@ test('disconnect 440 replaced / 403 forbidden: no auto-reconnect fight', async (
     assert.equal(list.sessions[0].status, 'closed');
   } finally { await close(); }
 });
+
+test('qrLink: same-phone wa.me link exposed only while QR valid, cleared, never logged', async () => {
+  const { qrLinkFromQr } = await import('../src/modules/sessions/session-manager.js');
+  const fakeLink = 'https://wa.me/settings/linked_devices#2@FAKEtestPayload,FAKE,FAKE,FAKE,1';
+  assert.equal(qrLinkFromQr(fakeLink), fakeLink);
+  assert.equal(qrLinkFromQr('qr-919000000001'), null);
+  assert.equal(qrLinkFromQr('https://wa.me/settings/linked_devices'), null);
+  assert.equal(qrLinkFromQr('https://evil.example/settings/linked_devices#x'), null);
+  assert.equal(qrLinkFromQr(undefined), null);
+
+  const { base, close, sockets } = await boot();
+  const logged: string[] = [];
+  const origWarn = console.warn; const origLog = console.log; const origError = console.error;
+  console.warn = (...a: any[]) => { logged.push(a.map(String).join(' ')); };
+  console.log = (...a: any[]) => { logged.push(a.map(String).join(' ')); };
+  console.error = (...a: any[]) => { logged.push(a.map(String).join(' ')); };
+  const realNow = Date.now;
+  try {
+    const a = await register(base, 'qrlink@test.com');
+    let res = await fetch(`${base}/api/sessions/connect`, {
+      method: 'POST', headers: auth(a.token), body: '{}',
+    });
+    assert.equal(res.status, 200);
+    const sock = sockets[sockets.length - 1];
+    // Mock emits a non-URL qr payload: qrLink must stay null.
+    const qrSession = await waitFor(async () => {
+      const s = await fetch(`${base}/api/sessions/status`, { headers: auth(a.token) })
+        .then((r) => r.json());
+      return s.status === 'qr' && s.qrDataUrl ? s : null;
+    }, 'qr status');
+    assert.equal(qrSession.qrLink, null);
+
+    // Real Baileys payload shape: full wa.me linked-devices URL.
+    sock.ev.emit('connection.update', { qr: fakeLink });
+    const linked = await waitFor(async () => {
+      const s = await fetch(`${base}/api/sessions/status`, { headers: auth(a.token) })
+        .then((r) => r.json());
+      return s.qrLink === fakeLink ? s : null;
+    }, 'qrLink in legacy status');
+    assert.ok(linked.qrDataUrl?.startsWith('data:image/'));
+    const list = await fetch(`${base}/api/sessions`, { headers: auth(a.token) }).then((r) => r.json());
+    assert.equal(list.sessions.find((s: any) => s.id === linked.id)?.qrLink, fakeLink);
+
+    // Expiry: past qrExpiresAt the link must disappear with the QR.
+    Date.now = () => realNow() + 61_000;
+    const expired = await fetch(`${base}/api/sessions/status`, { headers: auth(a.token) })
+      .then((r) => r.json());
+    assert.equal(expired.qrLink, null);
+    assert.equal(expired.qrDataUrl, null);
+    Date.now = realNow;
+
+    // Open clears it immediately.
+    sock.ev.emit('connection.update', { qr: fakeLink });
+    await waitFor(async () => {
+      const s = await fetch(`${base}/api/sessions/status`, { headers: auth(a.token) })
+        .then((r) => r.json());
+      return s.qrLink === fakeLink ? s : null;
+    }, 'qrLink again');
+    sock.ev.emit('connection.update', { connection: 'open' });
+    const opened = await waitFor(async () => {
+      const s = await fetch(`${base}/api/sessions/status`, { headers: auth(a.token) })
+        .then((r) => r.json());
+      return s.status === 'open' ? s : null;
+    }, 'open status');
+    assert.equal(opened.qrLink, null);
+    assert.equal(opened.qrDataUrl, null);
+
+    assert.ok(!logged.join('\n').includes(fakeLink), 'qrLink must never be logged');
+    void res;
+  } finally {
+    Date.now = realNow;
+    console.warn = origWarn; console.log = origLog; console.error = origError;
+    await close();
+  }
+});

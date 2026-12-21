@@ -19,7 +19,7 @@ export interface ApiKeyRow {
 }
 export interface SessionStatus {
   status: 'connecting' | 'qr' | 'open' | 'closed' | string;
-  phone: string | null; qrDataUrl: string | null; qrExpiresAt: string | null;
+  phone: string | null; qrDataUrl: string | null; qrLink: string | null; qrExpiresAt: string | null;
   antibanStats?: unknown; updatedAt?: string | null;
   hasStoredSession?: boolean; canRestart?: boolean; lastConnectedAt?: string | null;
 }
@@ -27,7 +27,7 @@ export interface WaSession {
   id: string; tenantId: string; name: string | null; externalId: string | null;
   isDefault: boolean;
   status: 'connecting' | 'qr' | 'open' | 'closed' | string;
-  phone: string | null; qrDataUrl: string | null; qrExpiresAt: string | null;
+  phone: string | null; qrDataUrl: string | null; qrLink: string | null; qrExpiresAt: string | null;
   hasStoredSession: boolean; canRestart: boolean;
   lastConnectedAt: string | null; createdAt: string; updatedAt: string;
 }

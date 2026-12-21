@@ -34,6 +34,8 @@ export interface SessionObject {
   status: SessionStatus;
   phone: string | null;
   qrDataUrl: string | null;
+  /** Same-phone link button URL (the raw QR payload) while QR is valid. */
+  qrLink: string | null;
   qrExpiresAt: string | null;
   hasStoredSession: boolean;
   canRestart: boolean;
@@ -53,6 +55,7 @@ type LiveSession = {
   phone?: string | null;
   registered?: boolean;
   qrDataUrl?: string;
+  qrLink?: string;
   qrExpiresAt?: number;
   intentionalClose: boolean;
   reconnectAttempts: number;
@@ -93,6 +96,20 @@ export type SessionManagerDeps = {
 export function formatPairingCode(code: string): string {
   const clean = code.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
   return clean.length === 8 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
+}
+
+/**
+ * Baileys' QR payload is already a full wa.me linked-devices URL
+ * (buildPairingQRData). Expose it as a same-phone "Open WhatsApp to
+ * Link" button only when it has exactly that shape; anything else
+ * (older/other payload formats) yields null and the QR image is used.
+ * The link is a secret like the QR itself: never log it.
+ */
+export function qrLinkFromQr(qr: unknown): string | null {
+  return typeof qr === 'string'
+    && qr.startsWith('https://wa.me/settings/linked_devices#')
+    ? qr
+    : null;
 }
 
 /** Turn cryptic library errors into a clear stored message for the dashboard. */
@@ -400,6 +417,7 @@ export class SessionManager {
       status: live?.status ?? 'closed',
       phone: live?.phone ?? phoneFromJid(live?.sock?.user?.id) ?? row.phone ?? null,
       qrDataUrl: qrValid ? live!.qrDataUrl! : null,
+      qrLink: qrValid ? (live!.qrLink ?? null) : null,
       qrExpiresAt: qrValid ? new Date(live!.qrExpiresAt!).toISOString() : null,
       hasStoredSession,
       canRestart: hasStoredSession,
@@ -714,9 +732,15 @@ export class SessionManager {
       const { connection, lastDisconnect, qr } = update;
       if (qr) {
         session.status = 'qr';
-        session.qrDataUrl = await QRCode.toDataURL(qr);
-        session.qrExpiresAt = Date.now() + QR_TTL_MS;
-        this.setStatus(row, 'qr');
+        const qrDataUrl = await QRCode.toDataURL(qr);
+        // The socket may have opened/closed while the QR image was being
+        // rendered; never resurrect a stale QR/link after that.
+        if (this.sessions.get(sessionId) === session && session.status === 'qr') {
+          session.qrDataUrl = qrDataUrl;
+          session.qrLink = qrLinkFromQr(qr) ?? undefined;
+          session.qrExpiresAt = Date.now() + QR_TTL_MS;
+          this.setStatus(row, 'qr');
+        }
       }
       if (connection === 'open') {
         session.status = 'open';
@@ -726,6 +750,7 @@ export class SessionManager {
           try { sock.antiban?.pause?.(); } catch { /* ignore */ }
         }
         session.qrDataUrl = undefined;
+        session.qrLink = undefined;
         session.qrExpiresAt = undefined;
         session.reconnectAttempts = 0;
         session.phone = phoneFromJid(sock.user?.id) ?? session.phone ?? null;
@@ -734,6 +759,7 @@ export class SessionManager {
       if (connection === 'close') {
         session.status = 'closed';
         session.qrDataUrl = undefined;
+        session.qrLink = undefined;
         session.qrExpiresAt = undefined;
         this.setStatus(row, 'closed');
         const disconnectCode = lastDisconnect?.error?.output?.statusCode;
