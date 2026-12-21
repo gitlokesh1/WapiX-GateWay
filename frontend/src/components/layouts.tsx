@@ -78,7 +78,7 @@ function Shell({ admin, children }: { admin?: boolean; children: React.ReactNode
         theme={admin ? 'dark' : 'light'}
         style={{
           borderRight: admin ? 'none' : '1px solid #f0f0f0',
-          background: admin ? '#001529' : '#ffffff',
+          background: admin ? '#1d0538' : '#ffffff',
         }}
       >
         <div style={{ padding: '16px 20px' }}>

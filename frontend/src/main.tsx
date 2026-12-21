@@ -42,8 +42,25 @@ function App() {
     <ConfigProvider locale={lang === 'zh' ? zhCN : enUS}
       theme={{
         token: {
+          // Brand purple everywhere — no AntD default blue (#1677ff)
+          // surfaces. Selected/active = light lavender + purple, like
+          // the active sidebar item the user liked.
           colorPrimary: '#5b00e6',
+          colorPrimaryHover: '#7a1ff2',
+          colorPrimaryActive: '#4700b3',
+          colorPrimaryBg: '#efe6ff',
+          colorPrimaryBgHover: '#e2d1ff',
+          colorPrimaryBorder: '#c9a8ff',
+          colorPrimaryBorderHover: '#a870ff',
+          colorInfo: '#5b00e6',
+          colorInfoBg: '#f3efff',
+          colorInfoBorder: '#d9c2ff',
           colorLink: '#5b00e6',
+          colorLinkHover: '#7a1ff2',
+          colorLinkActive: '#4700b3',
+          controlItemBgActive: '#efe6ff',
+          controlItemBgActiveHover: '#e2d1ff',
+          controlItemBgHover: '#f6f0ff',
           colorWarning: '#f5a800',
           // AntD defaults (0.45 / 0.25 alpha) fail WCAG AA contrast for
           // small secondary text and placeholders on white.
@@ -55,7 +72,32 @@ function App() {
           fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif",
         },
         components: {
-          Button: { primaryShadow: 'none' },
+          Button: { primaryShadow: 'none', defaultHoverColor: '#5b00e6', defaultHoverBorderColor: '#a870ff', defaultActiveColor: '#4700b3', defaultActiveBorderColor: '#5b00e6' },
+          Menu: {
+            itemSelectedBg: '#efe6ff', itemSelectedColor: '#5b00e6',
+            itemHoverBg: '#f6f0ff', itemHoverColor: '#5b00e6', itemActiveBg: '#e2d1ff',
+            darkItemBg: '#1d0538', darkSubMenuItemBg: '#1d0538',
+            darkItemSelectedBg: '#5b00e6', darkItemSelectedColor: '#ffffff',
+            darkItemHoverBg: 'rgba(122, 31, 242, 0.35)', darkItemHoverColor: '#ffffff',
+          },
+          Tabs: { inkBarColor: '#5b00e6', itemSelectedColor: '#5b00e6', itemHoverColor: '#7a1ff2', itemActiveColor: '#4700b3' },
+          Switch: { colorPrimary: '#5b00e6', colorPrimaryHover: '#7a1ff2' },
+          Checkbox: { colorPrimary: '#5b00e6', colorPrimaryHover: '#7a1ff2' },
+          Radio: { colorPrimary: '#5b00e6', colorPrimaryHover: '#7a1ff2', buttonSolidCheckedBg: '#5b00e6', buttonSolidCheckedHoverBg: '#7a1ff2', buttonSolidCheckedActiveBg: '#4700b3' },
+          Pagination: { itemActiveBg: '#efe6ff', itemLinkBg: '#ffffff' },
+          Slider: { trackBg: '#5b00e6', trackHoverBg: '#7a1ff2', handleColor: '#5b00e6', handleActiveColor: '#4700b3', dotActiveBorderColor: '#5b00e6' },
+          Progress: { defaultColor: '#5b00e6' },
+          Select: { optionSelectedBg: '#efe6ff', optionSelectedColor: '#4700b3', optionActiveBg: '#f6f0ff', activeBorderColor: '#5b00e6', hoverBorderColor: '#a870ff', activeOutlineColor: 'rgba(91, 0, 230, 0.15)' },
+          Dropdown: { controlItemBgActive: '#efe6ff', controlItemBgActiveHover: '#e2d1ff', controlItemBgHover: '#f6f0ff' },
+          Input: { activeBorderColor: '#5b00e6', hoverBorderColor: '#a870ff', activeShadow: '0 0 0 2px rgba(91, 0, 230, 0.15)' },
+          InputNumber: { activeBorderColor: '#5b00e6', hoverBorderColor: '#a870ff', activeShadow: '0 0 0 2px rgba(91, 0, 230, 0.15)', handleHoverColor: '#5b00e6' },
+          DatePicker: { activeBorderColor: '#5b00e6', hoverBorderColor: '#a870ff', activeShadow: '0 0 0 2px rgba(91, 0, 230, 0.15)', cellActiveWithRangeBg: '#efe6ff', cellHoverWithRangeBg: '#f6f0ff' },
+          Alert: { colorInfoBg: '#f3efff', colorInfoBorder: '#d9c2ff' },
+          Spin: { colorPrimary: '#5b00e6' },
+          Segmented: { itemSelectedBg: '#efe6ff', itemSelectedColor: '#5b00e6', itemHoverBg: '#f6f0ff', trackBg: '#f3efff' },
+          Steps: { colorPrimary: '#5b00e6' },
+          Tree: { nodeSelectedBg: '#efe6ff', nodeHoverBg: '#f6f0ff' },
+          Table: { rowSelectedBg: '#efe6ff', rowSelectedHoverBg: '#e2d1ff', rowHoverBg: '#faf7ff' },
           // No siderBg override: it forced the dark admin sider white,
           // leaving only the menu strip dark. Light sider stays white
           // via AntD's lightSiderBg default.

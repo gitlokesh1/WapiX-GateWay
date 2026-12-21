@@ -49,7 +49,7 @@ export function ProtectedRoute({ children }: { children: ReactNode }) {
 
 const STATUS_COLORS: Record<string, string> = {
   open: 'green', connected: 'green', sent: 'green',
-  qr: 'gold', connecting: 'blue', queued: 'blue', sending: 'processing',
+  qr: 'gold', connecting: 'purple', queued: 'purple', sending: 'purple',
   closed: 'default', failed: 'red', blocked: 'volcano',
 };
 

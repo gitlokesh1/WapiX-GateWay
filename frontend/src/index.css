@@ -22,6 +22,14 @@ body {
 }
 
 a { color: #5b00e6; }
+a:hover { color: #7a1ff2; }
+a:active { color: #4700b3; }
+
+/* Brand purple selection + scrollbars (no default blue accents). */
+::selection { background: #e2d1ff; color: #2a0066; }
+* { scrollbar-color: #c9a8ff transparent; }
+::-webkit-scrollbar-thumb { background: #c9a8ff; border-radius: 8px; }
+::-webkit-scrollbar-thumb:hover { background: #a870ff; }
 
 img, svg, video { max-width: 100%; }
 
