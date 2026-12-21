@@ -1,0 +1,31 @@
+{
+  "dependencies": {
+    "@whiskeysockets/baileys": "latest",
+    "baileys-antiban": "latest",
+    "express": "^4.19.2",
+    "pino": "^9.0.0",
+    "qrcode": "^1.5.4",
+    "zod": "^3.23.8"
+  },
+  "description": "Multi-tenant WhatsApp gateway using Baileys + ready-made baileys-antiban middleware",
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.0.0",
+    "@types/qrcode": "^1.5.5",
+    "tsx": "^4.0.0",
+    "typescript": "^5.5.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "name": "wapix-gateway",
+  "private": true,
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "test": "tsx --test tests/backend.test.ts"
+  },
+  "type": "module",
+  "version": "0.3.0"
+}

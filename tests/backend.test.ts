@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createApp } from '../src/app.js';
+import { loadConfig } from '../src/config/env.js';
+import { generateApiKey, hashApiKey, hashPassword, signToken, verifyPassword, verifyToken } from '../src/lib/crypto.js';
+import { checkWebhookUrl } from '../src/lib/url-safety.js';
+import { normalizePhone, sendMessageSchema } from '../src/modules/messages/messages.routes.js';
+
+async function boot(nodeEnv = 'test') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-test-'));
+  const config = loadConfig({
+    NODE_ENV: nodeEnv, JWT_SECRET: 'test-secret-1234567890-abcdefghij',
+    DATA_DIR: dir, DATABASE_PATH: path.join(dir, 'test.db'), LOG_LEVEL: 'silent',
+  });
+  const ctx = createApp(config);
+  const server = ctx.app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as any).port}`;
+  const close = async () => {
+    server.close();
+    await ctx.shutdown().catch(() => undefined);
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+  return { ...ctx, base, dir, close };
+}
+
+async function register(base: string, email: string) {
+  const res = await fetch(`${base}/api/auth/register`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email, password: 'password123', businessName: 'Biz' }),
+  });
+  assert.equal(res.status, 201);
+  return res.json();
+}
+
+async function makeKey(base: string, token: string) {
+  const res = await fetch(`${base}/api/api-keys`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name: 'Main' }),
+  });
+  assert.equal(res.status, 201);
+  return res.json();
+}
+
+test('password hashing and JWT (alg, expiry, malformed)', () => {
+  const stored = hashPassword('secret123');
+  assert.equal(verifyPassword('secret123', stored), true);
+  assert.equal(verifyPassword('wrong', stored), false);
+  assert.equal(verifyPassword('secret123', 'scrypt:bad'), false);
+  assert.equal(verifyPassword('secret123', 'garbage'), false);
+  const token = signToken({ sub: 'u1' }, 'test-secret-1234567890');
+  assert.equal(verifyToken(token, 'test-secret-1234567890')?.sub, 'u1');
+  assert.equal(verifyToken(token, 'other-secret-123456789'), null);
+  const expired = signToken({ sub: 'u1' }, 'test-secret-1234567890', -10);
+  assert.equal(verifyToken(expired, 'test-secret-1234567890'), null);
+  // alg=none style token must be rejected
+  const noneHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ sub: 'u1', exp: 9999999999 })).toString('base64url');
+  assert.equal(verifyToken(`${noneHeader}.${body}.`, 'test-secret-1234567890'), null);
+  // token without exp must be rejected even if correctly signed
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const noExpBody = Buffer.from(JSON.stringify({ sub: 'u1' })).toString('base64url');
+  const sig = crypto.createHmac('sha256', 'test-secret-1234567890').update(`${header}.${noExpBody}`).digest('base64url');
+  assert.equal(verifyToken(`${header}.${noExpBody}.${sig}`, 'test-secret-1234567890'), null);
+});
+
+test('api key is hashed, prefix is separate', () => {
+  const { key, prefix } = generateApiKey();
+  assert.ok(key.startsWith(`wg_live_${prefix}_`));
+  assert.notEqual(hashApiKey(key), key);
+});
+
+test('phone normalization + opt-in required', () => {
+  assert.equal(normalizePhone('+91 99999 99999'), '919999999999');
+  assert.equal(normalizePhone('09999999999'), null); // no country code
+  assert.equal(normalizePhone('abc123'), null);
+  assert.equal(normalizePhone('12345'), null);
+  assert.equal(sendMessageSchema.safeParse({ to: '+91 99999 99999', text: 'hi', recipientOptIn: true }).success, true);
+  assert.equal(sendMessageSchema.safeParse({ to: '919999999999', text: 'hi' }).success, false);
+  assert.equal(sendMessageSchema.safeParse({ to: '919999999999', text: 'hi', recipientOptIn: true, extra: 1 }).success, false);
+});
+
+test('webhook SSRF checks', () => {
+  assert.equal(checkWebhookUrl('https://example.com/hook', 'production').ok, true);
+  assert.equal(checkWebhookUrl('http://example.com/hook', 'production').ok, false);
+  assert.equal(checkWebhookUrl('https://127.0.0.1/hook', 'production').ok, false);
+  assert.equal(checkWebhookUrl('https://169.254.169.254/latest/meta-data', 'production').ok, false);
+  assert.equal(checkWebhookUrl('https://10.0.0.5/hook', 'production').ok, false);
+  assert.equal(checkWebhookUrl('https://192.168.1.1/hook', 'production').ok, false);
+  assert.equal(checkWebhookUrl('https://localhost/hook', 'production').ok, false);
+  assert.equal(checkWebhookUrl('https://[::1]/hook', 'production').ok, false);
+  assert.equal(checkWebhookUrl('http://127.0.0.1:9999/hook', 'test').ok, true); // local dev allowed
+  assert.equal(checkWebhookUrl('https://user:pass@example.com/hook', 'production').ok, false);
+});
+
+test('production config rejects weak secret and CORS *', () => {
+  assert.throws(() => loadConfig({ NODE_ENV: 'production', JWT_SECRET: 'dev-only-change-me-secret-123456' }));
+  assert.throws(() => loadConfig({ NODE_ENV: 'production', JWT_SECRET: 'x'.repeat(40), CORS_ORIGIN: '*' }));
+});
+
+test('app flow + tenant isolation / IDOR + revoke + idempotency + validation', async () => {
+  const { base, close, db } = await boot();
+  try {
+    assert.equal((await fetch(`${base}/health`).then((r) => r.json())).ok, true);
+    assert.equal((await fetch(`${base}/ready`)).status, 200);
+
+    const a = await register(base, 'a@test.com');
+    const b = await register(base, 'b@test.com');
+    const keyA = await makeKey(base, a.token);
+    const keyB = await makeKey(base, b.token);
+
+    // Duplicate register -> 409; wrong login -> 401; unknown email -> 401 (same message)
+    const dup = await fetch(`${base}/api/auth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'A@test.com', password: 'password123' }),
+    });
+    assert.equal(dup.status, 409);
+    for (const email of ['a@test.com', 'nobody@test.com']) {
+      const bad = await fetch(`${base}/api/auth/login`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, password: 'wrong-password' }),
+      });
+      assert.equal(bad.status, 401);
+    }
+
+    // Usage is tenant-scoped
+    const usageA = await fetch(`${base}/api/usage`, { headers: { 'x-api-key': keyA.apiKey } }).then((r) => r.json());
+    assert.deepEqual([usageA.plan, usageA.monthlyLimit, usageA.usedThisMonth], ['free', 100, 0]);
+    assert.equal((await fetch(`${base}/api/usage`, { headers: { 'x-api-key': 'wg_live_bad' } })).status, 401);
+    assert.equal((await fetch(`${base}/api/usage`)).status, 401);
+    // JWT usage + public plans must not be blocked by message-route auth
+    assert.equal((await fetch(`${base}/api/usage`, { headers: { authorization: `Bearer ${a.token}` } })).status, 200);
+    assert.equal((await fetch(`${base}/api/plans`)).status, 200);
+
+    // Send without session -> 409, and idempotency replay returns same messageId
+    const sendOpts = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': keyA.apiKey, 'idempotency-key': 'order-12345' },
+      body: JSON.stringify({ to: '919999999999', text: 'hello', recipientOptIn: true }),
+    };
+    const send1 = await fetch(`${base}/api/send-message`, sendOpts);
+    assert.equal(send1.status, 409);
+    const send1Body = await send1.json();
+    const messageId = send1Body.details.messageId;
+    assert.ok(messageId);
+    const replay = await fetch(`${base}/api/send-message`, sendOpts);
+    // Session still closed: either replay 200 or 409 with same id — never a duplicate row.
+    const replayBody = await replay.json();
+    assert.ok([200, 409].includes(replay.status));
+    if (replay.status === 200) assert.equal(replayBody.messageId, messageId);
+    // Same idempotency key, different payload -> 409 conflict
+    const conflict = await fetch(`${base}/api/send-message`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': keyA.apiKey, 'idempotency-key': 'order-12345' },
+      body: JSON.stringify({ to: '919999999999', text: 'DIFFERENT', recipientOptIn: true }),
+    });
+    assert.equal(conflict.status, 409);
+
+    // IDOR: tenant B cannot read tenant A's message; A can.
+    assert.equal((await fetch(`${base}/api/messages/${messageId}`, { headers: { 'x-api-key': keyB.apiKey } })).status, 404);
+    assert.equal((await fetch(`${base}/api/messages/${messageId}`, { headers: { 'x-api-key': keyA.apiKey } })).status, 200);
+    const listB = await fetch(`${base}/api/messages`, { headers: { 'x-api-key': keyB.apiKey } }).then((r) => r.json());
+    assert.equal(listB.pagination.total, 0);
+    // Pagination validation
+    assert.equal((await fetch(`${base}/api/messages?limit=-5`, { headers: { 'x-api-key': keyA.apiKey } })).status, 400);
+    assert.equal((await fetch(`${base}/api/messages?status=nope`, { headers: { 'x-api-key': keyA.apiKey } })).status, 400);
+
+    // IDOR: B cannot revoke A's key; A can, then key stops working.
+    assert.equal((await fetch(`${base}/api/api-keys/${keyA.id}`, {
+      method: 'DELETE', headers: { authorization: `Bearer ${b.token}` },
+    })).status, 404);
+    assert.equal((await fetch(`${base}/api/api-keys/${keyA.id}`, {
+      method: 'DELETE', headers: { authorization: `Bearer ${a.token}` },
+    })).status, 200);
+    assert.equal((await fetch(`${base}/api/usage`, { headers: { 'x-api-key': keyA.apiKey } })).status, 401);
+
+    // Malformed JSON -> 400 (not 500); invalid phone -> 400
+    const malformed = await fetch(`${base}/api/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{oops',
+    });
+    assert.equal(malformed.status, 400);
+    const badPhone = await fetch(`${base}/api/send-message`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': keyB.apiKey },
+      body: JSON.stringify({ to: '123', text: 'hi', recipientOptIn: true }),
+    });
+    assert.equal(badPhone.status, 400);
+
+    // Plan limit: fill tenant B's free quota, next send -> 429
+    db.run('UPDATE plans SET monthly_message_limit = 1 WHERE id = ?', 'free');
+    const now = new Date().toISOString();
+    db.run(
+      "INSERT INTO messages (id, tenant_id, recipient, text, status, created_at, updated_at) VALUES (?,?,?,?,'sent',?,?)",
+      'quota-msg-1', b.tenant.id, '919999999999', 'x', now, now,
+    );
+    const overLimit = await fetch(`${base}/api/send-message`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': keyB.apiKey },
+      body: JSON.stringify({ to: '919999999999', text: 'hi', recipientOptIn: true }),
+    });
+    assert.equal(overLimit.status, 429);
+  } finally {
+    await close();
+  }
+});
+
+test('webhook SSRF blocked in production mode via API', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-test-'));
+  const config = loadConfig({
+    NODE_ENV: 'production', JWT_SECRET: 'x'.repeat(40),
+    DATA_DIR: dir, DATABASE_PATH: path.join(dir, 'test.db'), LOG_LEVEL: 'silent',
+    CORS_ORIGIN: 'https://dashboard.example.com',
+  });
+  const ctx = createApp(config);
+  const server = ctx.app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as any).port}`;
+  try {
+    const a = await register(base, 'prod@test.com');
+    for (const url of ['https://127.0.0.1/hook', 'https://169.254.169.254/', 'http://example.com/hook']) {
+      const res = await fetch(`${base}/api/tenant/webhook`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${a.token}` },
+        body: JSON.stringify({ url }),
+      });
+      assert.equal(res.status, 400, url);
+    }
+  } finally {
+    server.close();
+    await ctx.shutdown().catch(() => undefined);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

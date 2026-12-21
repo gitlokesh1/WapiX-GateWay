@@ -1,0 +1,41 @@
+# Render Blueprint for WapiX Gateway backend — FREE plan (testing phase)
+# Deploy: Render Dashboard -> New -> Blueprint -> connect this repo.
+#
+# Free plan limits (accepted while we build/test the gateway):
+# - No persistent disk: SQLite DB + WhatsApp sessions are LOST on
+#   restart / redeploy / spin-down. Users must register + scan QR again.
+# - Service spins down after inactivity; first request after sleep is slow
+#   and the WhatsApp connection drops while asleep.
+# - Keep 1 instance only.
+#
+# When ready for real customers: switch plan to starter and add a disk
+# (see README "Deploy on Render" section).
+services:
+  - type: web
+    name: wapix-gateway
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    numInstances: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATA_DIR
+        value: ./data
+      - key: TRUST_PROXY
+        value: "true"
+      - key: LOG_LEVEL
+        value: info
+      # Set this later to your frontend origin, e.g. https://app.example.com
+      # Leave empty until the frontend exists. Never use * in production.
+      - key: CORS_ORIGIN
+        sync: false

@@ -1,0 +1,180 @@
+# WapiX Gateway — Proper Backend (v0.3, reviewed & strengthened)
+
+Multi-tenant WhatsApp gateway that other platforms can buy and use via API:
+signup → get API key → connect WhatsApp by QR → send messages → receive webhooks.
+
+## Design decisions (important)
+
+- **Anti-ban:** ready-made middleware only —
+  [baileys-antiban](https://github.com/kobie3717/baileys-antiban), integrated with
+  `wrapSocket()`. We do **not** write our own anti-ban logic.
+- **Baileys:** npm `@whiskeysockets/baileys` for now. A clean local fork is at
+  `fork/baileys` (branch `gateway-fork`, see `FORK.md`). To switch later:
+  build the fork and change the dependency to `"@whiskeysockets/baileys": "file:./fork/baileys/packages/..."` (exact path depends on the fork's package layout), then re-run tests.
+- **Safety rules:** only opt-in recipients (`recipientOptIn: true` is required),
+  no cold bulk / spam features, and **never promise 100% anti-ban**.
+  Baileys is not the official WhatsApp Business API; ban risk is not zero.
+
+## Architecture / file structure
+
+```text
+src/
+├── config/env.ts                 env validation (zod)
+├── db/database.ts                SQLite (Node built-in) + schema + plan seed
+├── lib/crypto.ts                 scrypt passwords, HS256 JWT, hashed API keys, webhook HMAC
+├── lib/errors.ts
+├── lib/url-safety.ts             webhook SSRF guard (private IP / metadata / DNS)
+├── middleware/auth.ts            JWT auth, API-key auth, rate limit, errors, request-id, CORS/headers
+├── modules/
+│   ├── auth/auth.routes.ts       register / login / me
+│   ├── tenants/tenants.routes.ts plans, usage, webhook settings
+│   ├── api-keys/api-keys.routes.ts create (shown once) / list / revoke
+│   ├── sessions/session-manager.ts per-tenant Baileys + wrapSocket, QR, reconnect, restore
+│   ├── sessions/sessions.routes.ts connect / status / disconnect
+│   ├── messages/messages.routes.ts send (opt-in, plan limit), list, get
+│   └── webhooks/webhook-service.ts signed webhook delivery + retry + log
+├── queue/message-queue.ts        per-tenant queue, concurrency 1, retry x3
+├── app.ts                        Express app wiring, /health, /ready
+└── server.ts                     entrypoint + session restore on boot
+tests/backend.test.ts             node:test suite
+fork/baileys/                     local Baileys fork (unmodified)
+data/                             SQLite DB + WhatsApp session files (gitignored)
+```
+
+Database tables: `plans, users, tenants, api_keys (hashed), sessions,
+messages, webhook_deliveries`.
+
+## Run
+
+Requires Node.js >= 22 (built-in SQLite).
+
+```bash
+npm install
+cp .env.example .env   # set a strong JWT_SECRET
+npm run dev            # or: npm run build && npm start
+npm test
+```
+
+Env vars: `NODE_ENV, PORT, JWT_SECRET, DATA_DIR, DATABASE_PATH, CORS_ORIGIN, LOG_LEVEL, TRUST_PROXY`
+(see `.env.example`).
+
+## API examples
+
+```bash
+# 1) Register (creates user + tenant on free plan)
+curl -X POST localhost:3000/api/auth/register -H 'content-type: application/json' \
+  -d '{"email":"you@example.com","password":"password123","businessName":"My Shop"}'
+# -> { token, user, tenant }
+
+# 2) Create API key (dashboard JWT; full key shown only once)
+curl -X POST localhost:3000/api/api-keys -H 'content-type: application/json' \
+  -H 'authorization: Bearer <TOKEN>' -d '{"name":"Main"}'
+# -> { apiKey: "wg_live_...", prefix, ... }
+
+# 3) Connect WhatsApp (API key) -> scan qrDataUrl with WhatsApp > Linked devices
+curl -X POST localhost:3000/api/sessions/connect -H 'x-api-key: <API_KEY>'
+curl localhost:3000/api/sessions/status -H 'x-api-key: <API_KEY>'
+
+# 4) Set webhook (dashboard JWT)
+curl -X PUT localhost:3000/api/tenant/webhook -H 'content-type: application/json' \
+  -H 'authorization: Bearer <TOKEN>' -d '{"url":"https://your-site.com/webhook"}'
+
+# 5) Send message (opt-in recipients only)
+curl -X POST localhost:3000/api/send-message -H 'content-type: application/json' \
+  -H 'x-api-key: <API_KEY>' -H 'idempotency-key: order-12345' \
+  -d '{"to":"919999999999","text":"Hello!","recipientOptIn":true}'
+# -> 202 { messageId, status: "queued" }  (409 if WhatsApp not connected)
+
+# 6) Usage / messages
+curl localhost:3000/api/usage -H 'x-api-key: <API_KEY>'
+curl localhost:3000/api/messages -H 'x-api-key: <API_KEY>'
+```
+
+Plans (seeded): free = 100 msgs/month, basic = 5,000, pro = 50,000.
+Monthly limit is enforced on send. Payment/billing is **not** integrated yet.
+
+Webhook signature: header `x-gateway-signature: sha256=HMAC_SHA256(webhookSecret, rawBody)`.
+
+## Security review fixes (v0.3)
+
+A full review was done and the issues found were fixed, including:
+
+- **Tenant isolation / IDOR:** every query is tenant-scoped; tenant is always
+  resolved server-side from JWT/API key, never from client input. Cross-tenant
+  message/key access returns 404. (Also fixed: message-route auth no longer
+  blocks JWT-only tenant routes like `/api/usage` and `/api/plans`.)
+- **Auth:** scrypt with stored params, dummy-hash login (no timing
+  enumeration), strict auth rate limit (10/min per IP+email), JWT alg pinned
+  to HS256 with mandatory `exp`, 24h token TTL, production requires a
+  32+ char `JWT_SECRET` and refuses `CORS_ORIGIN=*`.
+- **API keys:** 256-bit secret, SHA-256 hash at rest, shown once, max 10
+  active per tenant, revoke is tenant-scoped.
+- **Webhook SSRF:** https required in production; localhost / private IPs /
+  cloud-metadata (169.254.169.254) / `.internal` blocked; DNS resolution
+  checked at save and delivery time; redirects refused; HMAC-signed;
+  10s timeout; retry only on transient errors; delivery logged.
+- **Messages:** international phone validation/normalization, opt-in
+  required, plan-limit check + insert in one DB transaction,
+  `Idempotency-Key` support (same key+payload replays, different payload
+  conflicts), paginated/filterable history, queue retries only transient
+  errors (blocked/permanent fail fast), queue map cannot leak.
+- **Sessions:** concurrent connect calls share one socket; disconnect no
+  longer auto-reconnects; exponential reconnect backoff with max attempts;
+  QR expiry; logout deletes stored credentials; stale DB status never
+  reports a dead session as open; webhook delivery does not block
+  incoming-message handling.
+- **Cross-cutting:** 256kb JSON limit, malformed JSON = 400, security
+  headers + CSP + HSTS (prod), CORS allowlist (empty by default),
+  rate-limit buckets expire/prune, request-id, path-only logging (no query
+  secrets), graceful SIGTERM/SIGINT shutdown (server → queue → sessions → DB),
+  SQLite WAL + busy_timeout + foreign keys + indexes, data dir `0700`,
+  DB file `0600` (best effort).
+
+## Production checklist (honest remaining gaps)
+
+- [ ] PostgreSQL instead of SQLite (swap `src/db/database.ts`; schema is standard SQL)
+- [ ] Redis + BullMQ instead of in-process queue + in-memory rate limits (multi-instance)
+- [ ] Payments (Razorpay/Stripe), plan upgrades, invoices, refund policy
+- [ ] Dashboard/frontend (later, e.g. Ant Design): QR connect, API keys, logs, usage
+- [ ] Encrypt session files + webhook secrets at rest; back up `data/` securely
+- [ ] HTTPS termination, secrets manager, monitoring/alerts, email verification
+- [ ] Abuse controls: spam complaint handling, admin panel, account suspension
+- [ ] DNS-rebinding TOCTOU on webhooks is best-effort only; use an egress proxy for hard guarantees
+- [ ] Load test with real numbers (not done yet — no real WhatsApp number was connected in dev)
+- [ ] Legal/ToS review: Baileys is unofficial; consider Official WhatsApp Business API for a sellable product
+
+## Deploy on Render (Blueprint)
+
+1. Push this project to a GitHub repo (root of repo = this folder, so `render.yaml` is at repo root).
+2. Render Dashboard -> **New -> Blueprint** -> connect the repo.
+3. Render reads `render.yaml`: Node web service, starter plan, Singapore region,
+   1 GB persistent disk at `/var/data`, health check `/health`,
+   `JWT_SECRET` auto-generated, `DATA_DIR=/var/data`.
+4. When asked for `CORS_ORIGIN`, leave it empty until the frontend exists.
+   Later set it to the frontend origin, e.g. `https://app.example.com`. Never `*`.
+5. Apply. After deploy, open `https://<service>.onrender.com/health` — should return `{"ok":true}`.
+
+Notes:
+- Persistent disk needs a paid instance; the free plan has no disk and
+  WhatsApp sessions + SQLite data would be lost on restart/deploy.
+- Keep **1 instance only**: SQLite and WhatsApp sessions live on the disk.
+- Deploys with a disk have short downtime (old instance stops first).
+- WhatsApp sessions and the database survive deploys because they are on `/var/data`.
+
+### Free plan (current testing setup)
+
+`render.yaml` currently uses `plan: free` with **no disk**, while the gateway
+is being built/tested. Data and WhatsApp sessions reset on restart/redeploy/
+spin-down, and the service sleeps after inactivity. That is fine for testing,
+not for paying customers.
+
+To go live later: change `plan: free` to `plan: starter`, add:
+
+```yaml
+    disk:
+      name: wapix-data
+      mountPath: /var/data
+      sizeGB: 1
+```
+
+and set `DATA_DIR=/var/data` and `DATABASE_PATH=/var/data/gateway.db`.
