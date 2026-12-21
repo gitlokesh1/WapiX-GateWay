@@ -400,3 +400,61 @@ pre { overflow-x: auto; max-width: 100%; }
   .wapix-code-footer { padding-inline: 11px; font-size: 13.5px; }
   .wapix-code-response-toggle { font-size: 13.5px; }
 }
+
+/* ---- How it works (mockup cards) ---- */
+.wapix-steps { max-width: 760px; margin: 8px auto 0; display: flex; flex-direction: column; gap: 18px; }
+.wapix-step {
+  position: relative; display: flex; gap: 20px; align-items: flex-start;
+  background: #fff; border: 1px solid #ece7f7; border-radius: 18px;
+  padding: 26px 28px; box-shadow: 0 6px 24px rgba(91, 0, 230, 0.05);
+  transition: transform .25s ease, box-shadow .25s ease;
+}
+.wapix-step:hover { transform: translateY(-2px); box-shadow: 0 12px 32px rgba(91, 0, 230, 0.10); }
+.wapix-step-2 { border-color: #f7e3ae; box-shadow: 0 6px 24px rgba(245, 168, 0, 0.08); }
+.wapix-step-iconwrap { position: relative; flex: 0 0 auto; }
+.wapix-step:not(:last-child) .wapix-step-iconwrap::after {
+  content: ''; position: absolute; left: 50%; top: calc(100% + 6px);
+  height: 44px; border-left: 2px dotted #c9a8ff; transform: translateX(-1px);
+}
+.wapix-step-2:not(:last-child) .wapix-step-iconwrap::after { border-left-color: #f0cd7a; }
+.wapix-step-icon {
+  width: 76px; height: 76px; border-radius: 18px; display: grid; place-items: center;
+  background: linear-gradient(145deg, #f3efff, #e7dcff); border: 1px solid #d9c2ff;
+}
+.wapix-step-2 .wapix-step-icon { background: linear-gradient(145deg, #fff7e0, #ffeec2); border-color: #f7d98a; }
+.wapix-step-3 .wapix-step-icon { background: linear-gradient(145deg, #efe6ff, #d9f4f1); border-color: #bfe6e1; }
+.wapix-step-badge {
+  position: absolute; top: -10px; left: -10px; z-index: 1;
+  background: #5b00e6; color: #fff; font-weight: 700; font-size: 14px;
+  border-radius: 9px; padding: 3px 8px; box-shadow: 0 4px 10px rgba(91,0,230,.35);
+}
+.wapix-step-2 .wapix-step-badge { background: #f5a800; box-shadow: 0 4px 10px rgba(245,168,0,.4); }
+.wapix-step-body { min-width: 0; }
+.wapix-step-title { margin: 2px 0 8px; font-size: clamp(19px, 4.5vw, 23px); font-weight: 700; color: #141414; }
+.wapix-step-text { margin: 0; color: #595959; font-size: 16px; line-height: 1.6; }
+.wapix-step-chip {
+  display: inline-block; margin-top: 16px; padding: 5px 14px; border-radius: 999px;
+  border: 1px solid #e3ddf2; background: #faf9fd; color: #434343; font-size: 14px; font-weight: 500;
+}
+@media (max-width: 575.98px) {
+  .wapix-step { padding: 20px 18px; gap: 16px; border-radius: 16px; }
+  .wapix-step-icon { width: 64px; height: 64px; border-radius: 15px; }
+  .wapix-step:not(:last-child) .wapix-step-iconwrap::after { height: 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wapix-step { transition: none; }
+  .wapix-step:hover { transform: none; }
+}
+
+/* ---- Legal pages ---- */
+.wapix-legal { max-width: 820px; margin: 0 auto; padding: 40px clamp(16px,5vw,24px) 64px; }
+.wapix-legal h1 { font-size: clamp(28px,6vw,38px); margin: 8px 0 6px; }
+.wapix-legal h2 { font-size: 20px; margin: 32px 0 10px; color: #1d0538; }
+.wapix-legal p, .wapix-legal li { color: #333; font-size: 16px; line-height: 1.75; }
+.wapix-legal ul { padding-left: 22px; }
+.wapix-legal .wapix-legal-meta { color: #595959; margin-bottom: 8px; }
+.wapix-footer-links { display: flex; flex-wrap: wrap; gap: 4px 8px; justify-content: center; }
+.wapix-footer-links a {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0 8px;
+  font-weight: 600; color: #5b00e6;
+}

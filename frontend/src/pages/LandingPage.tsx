@@ -36,6 +36,40 @@ const FEATURES = [
   { icon: <ThunderboltOutlined />, title: 'f6t', text: 'f6' },
 ];
 
+// Inline SVG step icons (generic chat/QR, key/shield, terminal/bolt).
+const StepIcon1 = () => (
+  <svg width="44" height="44" viewBox="0 0 48 48" aria-hidden="true">
+    <path d="M10 6h20a6 6 0 0 1 6 6v12a6 6 0 0 1-6 6H18l-8 7v-7a6 6 0 0 1-4-5.6V12a6 6 0 0 1 4-6z" fill="#25c05e" />
+    <path d="M13 15h14M13 20h9" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" />
+    <g fill="#5b00e6">
+      <rect x="30" y="28" width="13" height="13" rx="2.5" fill="#fff" stroke="#5b00e6" strokeWidth="1.6" />
+      <rect x="33" y="31" width="3.4" height="3.4" /><rect x="38" y="31" width="2.4" height="2.4" />
+      <rect x="33" y="36.5" width="2.4" height="2.4" /><rect x="37.5" y="36" width="3.4" height="3.4" />
+    </g>
+  </svg>
+);
+const StepIcon2 = () => (
+  <svg width="44" height="44" viewBox="0 0 48 48" aria-hidden="true">
+    <path d="M24 4l14 5v11c0 10-6 18-14 22C16 38 10 30 10 20V9z" fill="#f5a800" />
+    <path d="M24 8l10 3.6V20c0 7.6-4.3 13.8-10 17.2C18.3 33.8 14 27.6 14 20v-8.4z" fill="#ffbe2e" />
+    <circle cx="21" cy="21" r="4.6" fill="none" stroke="#fff" strokeWidth="3" />
+    <path d="M24.5 24.5L31 31m-3.2-.2l2.8-2.8" stroke="#fff" strokeWidth="3" strokeLinecap="round" fill="none" />
+  </svg>
+);
+const StepIcon3 = () => (
+  <svg width="44" height="44" viewBox="0 0 48 48" aria-hidden="true">
+    <rect x="6" y="9" width="30" height="24" rx="4" fill="#5b00e6" />
+    <path d="M12 17l6 5-6 5M21 28h8" stroke="#fff" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+    <path d="M36 22l-7 12h6l-2.5 9L41 30h-6.5l3-8z" fill="#14b8a6" stroke="#fff" strokeWidth="1.4" strokeLinejoin="round" />
+  </svg>
+);
+
+const STEPS = [
+  { n: '01', icon: <StepIcon1 />, title: 's1t', text: 's1', chip: 'chipInstantSync' },
+  { n: '02', icon: <StepIcon2 />, title: 's2t', text: 's2', chip: 'chipSecured' },
+  { n: '03', icon: <StepIcon3 />, title: 's3t', text: 's3', chip: 'chipLiveSeconds' },
+];
+
 const faqLabel = (text: string) => (
   <span style={{ fontSize: 15, fontWeight: 500 }}>{text}</span>
 );
@@ -170,22 +204,21 @@ export default function LandingPage() {
 
         <section style={{ maxWidth: 1100, margin: '0 auto', padding: `48px ${SECTION_PAD} 8px` }}>
           <Title level={2} style={{ textAlign: 'center' }}>{t('howItWorks')}</Title>
-          <Row gutter={[16, 16]}>
-            {[
-              ['s1t', 's1'],
-              ['s2t', 's2'],
-              ['s3t', 's3'],
-            ].map(([title, text]) => (
-              <Col key={title} xs={24} md={8}>
-                <Card style={{ height: '100%', borderTop: '4px solid #f5a800' }}>
-                  <Title level={4} style={{ marginTop: 0, marginBottom: 8 }}>{t(title)}</Title>
-                  <Paragraph style={{ color: SECONDARY, lineHeight: 1.6, marginBottom: 0 }}>
-                    {t(text)}
-                  </Paragraph>
-                </Card>
-              </Col>
+          <div className="wapix-steps">
+            {STEPS.map((s, i) => (
+              <div key={s.n} className={`wapix-step wapix-step-${i + 1}`}>
+                <div className="wapix-step-iconwrap">
+                  <span className="wapix-step-badge">{s.n}</span>
+                  <div className="wapix-step-icon">{s.icon}</div>
+                </div>
+                <div className="wapix-step-body">
+                  <h3 className="wapix-step-title">{t(s.title)}</h3>
+                  <p className="wapix-step-text">{t(s.text)}</p>
+                  <span className="wapix-step-chip">{t(s.chip)}</span>
+                </div>
+              </div>
             ))}
-          </Row>
+          </div>
           <CodeWindow />
           <div style={{ textAlign: 'center', marginTop: 16 }}>
             <Link to="/docs" style={{
@@ -250,19 +283,20 @@ export default function LandingPage() {
 
       <Footer style={{ textAlign: 'center', background: '#fafafa', padding: '32px 24px' }}>
         <Logo height={28} />
-        <div>
-          <Link to="/docs" style={{
-            display: 'inline-flex', alignItems: 'center', minHeight: 44,
-            fontWeight: 600, color: '#5b00e6',
-          }}>
-            {t('apiDocs')}
-          </Link>
-        </div>
+        <nav className="wapix-footer-links" aria-label="Footer">
+          <Link to="/docs">{t('apiDocs')}</Link>
+          <Link to="/terms">{t('termsTitle')}</Link>
+          <Link to="/privacy">{t('privacyTitle')}</Link>
+          <Link to="/refund">{t('refundTitle')}</Link>
+        </nav>
         <Paragraph style={{
           color: SECONDARY, lineHeight: 1.6, maxWidth: 640,
           margin: '12px auto 0',
         }}>
 {t('footerNote')}
+        </Paragraph>
+        <Paragraph style={{ color: SECONDARY, margin: '12px 0 0' }}>
+          {t('developedBy')}
         </Paragraph>
       </Footer>
     </Layout>

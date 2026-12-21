@@ -132,6 +132,13 @@ export function RegisterPage() {
         <Button type="primary" htmlType="submit" block size="large"
           style={SUBMIT_STYLE} loading={busy}>{t('createAccount')}</Button>
       </Form>
+      <Paragraph style={{ textAlign: 'center', marginTop: 14, marginBottom: 0, color: '#595959' }}>
+        {t('agreePrefix')}{' '}
+        <Link to="/terms" style={SWITCH_LINK_STYLE}>{t('termsTitle')}</Link>{' '}
+        {t('agreeAnd')}{' '}
+        <Link to="/privacy" style={SWITCH_LINK_STYLE}>{t('privacyTitle')}</Link>
+        {t('agreeSuffix')}
+      </Paragraph>
       <Paragraph style={{ textAlign: 'center', marginTop: 16, marginBottom: 0 }}>
         {t('alreadyAccount')}{' '}
         <Link to="/login" style={SWITCH_LINK_STYLE}>{t('login')}</Link>
