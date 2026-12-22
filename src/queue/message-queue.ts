@@ -1,8 +1,9 @@
 import type { Database } from '../db/database.js';
 import { nowIso } from '../lib/crypto.js';
+import type { OutgoingMessage } from '../lib/message-content.js';
 
 export type SendFn = (
-  tenantId: string, sessionId: string, to: string, text: string,
+  tenantId: string, sessionId: string, to: string, payload: OutgoingMessage,
 ) => Promise<string | null>;
 
 const PERMANENT = /invalid.*(jid|number|recipient)|not on whatsapp|does not exist/i;
@@ -22,14 +23,14 @@ export class MessageQueue {
   private stopped = false;
   constructor(private db: Database, private sendFn: SendFn) {}
 
-  enqueue(messageId: string, tenantId: string, sessionId: string, to: string, text: string) {
+  enqueue(messageId: string, tenantId: string, sessionId: string, to: string, payload: OutgoingMessage) {
     // Same message enqueued twice (e.g. boot recovery racing a live
     // enqueue) must never send twice.
     if (this.active.has(messageId)) return this.chains.get(sessionId) ?? Promise.resolve();
     this.active.add(messageId);
     const prev = this.chains.get(sessionId) ?? Promise.resolve();
     const next: Promise<void> = prev
-      .then(() => this.process(messageId, tenantId, sessionId, to, text))
+      .then(() => this.process(messageId, tenantId, sessionId, to, payload))
       .catch(() => undefined)
       .finally(() => {
         this.active.delete(messageId);
@@ -50,13 +51,19 @@ export class MessageQueue {
    */
   async recoverQueued(limit = 1000): Promise<number> {
     const rows = await this.db.all(
-      `SELECT id, tenant_id, session_id, recipient, text FROM messages
+      `SELECT id, tenant_id, session_id, recipient, text,
+              image_url, button_text, button_url FROM messages
        WHERE status = 'queued' AND session_id IS NOT NULL
        ORDER BY created_at, id LIMIT ?`,
       limit,
     ).catch(() => []);
     for (const row of rows) {
-      this.enqueue(row.id, row.tenant_id, row.session_id, row.recipient, row.text);
+      this.enqueue(row.id, row.tenant_id, row.session_id, row.recipient, {
+        text: row.text,
+        imageUrl: row.image_url ?? null,
+        button: row.button_text && row.button_url
+          ? { text: row.button_text, url: row.button_url } : null,
+      });
     }
     return rows.length;
   }
@@ -76,7 +83,7 @@ export class MessageQueue {
       .catch(() => undefined); /* DB may be closing during shutdown */
   }
 
-  private async process(messageId: string, tenantId: string, sessionId: string, to: string, text: string) {
+  private async process(messageId: string, tenantId: string, sessionId: string, to: string, payload: OutgoingMessage) {
     for (let attempt = 1; attempt <= 3; attempt++) {
       // A tenant disabled after enqueue must not get queued sends
       // delivered (the route check only covers new sends).
@@ -89,7 +96,7 @@ export class MessageQueue {
       }
       await this.update(messageId, tenantId, "status='sending', attempts=?, updated_at=?", attempt, nowIso());
       try {
-        const providerId = await this.sendFn(tenantId, sessionId, to, text);
+        const providerId = await this.sendFn(tenantId, sessionId, to, payload);
         await this.update(messageId, tenantId,
           "status='sent', provider_message_id=?, error=NULL, updated_at=?", providerId, nowIso());
         return;

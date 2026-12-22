@@ -37,6 +37,7 @@ export interface MessageRow {
   provider_message_id: string | null; error: string | null; attempts: number;
   created_at: string; updated_at: string;
   session_id?: string | null; session_name?: string | null; session_external_id?: string | null;
+  image_url?: string | null; button_text?: string | null; button_url?: string | null;
 }
 export interface AdminStats {
   users: number; tenants: number; disabledTenants: number;
@@ -176,9 +177,17 @@ export const api = {
     post<{ id: string; name: string; prefix: string; apiKey: string; warning: string }>('/api/api-keys', { name }),
   revokeApiKey: (id: string) => request<{ ok: boolean }>(`/api/api-keys/${id}`, { method: 'DELETE' }),
 
-  sendMessage: (to: string, text: string, sessionId?: string) =>
+  sendMessage: (
+    to: string, text: string, sessionId?: string,
+    extras?: { imageUrl?: string; button?: { text: string; url: string } },
+  ) =>
     post<{ ok: boolean; messageId: string; status: string; sessionId?: string }>('/api/send-message',
-      { to, text, recipientOptIn: true, ...(sessionId ? { sessionId } : {}) }),
+      {
+        to, text, recipientOptIn: true,
+        ...(sessionId ? { sessionId } : {}),
+        ...(extras?.imageUrl ? { imageUrl: extras.imageUrl } : {}),
+        ...(extras?.button ? { button: extras.button } : {}),
+      }),
   messages: (limit: number, offset: number, status?: string) => {
     const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (status) q.set('status', status);

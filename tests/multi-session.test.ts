@@ -1168,3 +1168,78 @@ test('qrLink: same-phone wa.me link exposed only while QR valid, cleared, never 
     await close();
   }
 });
+
+test('image+caption and experimental CTA button sends; validation + idempotency', async () => {
+  const { base, close, sockets } = await boot();
+  try {
+    const cust = await register(base, 'button@test.com');
+    const def = (await fetch(`${base}/api/sessions`, { headers: auth(cust.token) })
+      .then((r) => r.json())).sessions[0];
+    const sock = await connectAndOpen(base, cust.token, def.id, sockets);
+    const send = (body: any, key?: string) => fetch(`${base}/api/send-message`, {
+      method: 'POST',
+      headers: { ...auth(cust.token), ...(key ? { 'idempotency-key': key } : {}) },
+      body: JSON.stringify(body),
+    });
+    const payload = {
+      to: '919999999999', text: 'Offer caption', recipientOptIn: true,
+      imageUrl: 'https://8.8.8.8/offer.jpg',
+      button: { text: 'Open offer', url: 'https://example.com/offer' },
+    };
+    let res = await send(payload, 'button-key-1');
+    assert.equal(res.status, 202);
+    const sentMsg = await res.json();
+    await waitFor(async () => sock.sent.length >= 1, 'button send reaches socket');
+    // Interactive native-flow CTA content; Baileys builds the proto +
+    // <biz><interactive type="native_flow"> node from this shape.
+    assert.deepEqual(sock.sent[0].content, {
+      interactive: {
+        body: 'Offer caption',
+        header: { image: { url: 'https://8.8.8.8/offer.jpg' } },
+        nativeFlow: {
+          buttons: [{ type: 'cta_url', text: 'Open offer', url: 'https://example.com/offer' }],
+        },
+      },
+    });
+    assert.deepEqual(sock.sent[0].options, {}, 'options object always passed (antiban bug)');
+    // Stored + exposed in messages list/detail.
+    const detail = await fetch(`${base}/api/messages/${sentMsg.messageId}`, { headers: auth(cust.token) })
+      .then((r) => r.json());
+    assert.equal(detail.message.image_url, 'https://8.8.8.8/offer.jpg');
+    assert.equal(detail.message.button_text, 'Open offer');
+    assert.equal(detail.message.button_url, 'https://example.com/offer');
+    // Idempotent replay same payload; different button = 409.
+    res = await send(payload, 'button-key-1');
+    assert.equal(res.status, 200);
+    res = await send({ ...payload, button: { text: 'Other', url: 'https://example.com/offer' } }, 'button-key-1');
+    assert.equal(res.status, 409);
+    // Image+caption without button.
+    res = await send({
+      to: '919999999999', text: 'Just image', recipientOptIn: true,
+      imageUrl: 'https://8.8.8.8/pic.jpg',
+    });
+    assert.equal(res.status, 202);
+    await waitFor(async () => sock.sent.length >= 2, 'image send reaches socket');
+    assert.deepEqual(sock.sent[1].content, { image: { url: 'https://8.8.8.8/pic.jpg' }, caption: 'Just image' });
+    // Plain text path unchanged.
+    res = await send({ to: '919999999999', text: 'plain', recipientOptIn: true });
+    assert.equal(res.status, 202);
+    await waitFor(async () => sock.sent.length >= 3, 'text send reaches socket');
+    assert.deepEqual(sock.sent[2].content, { text: 'plain' });
+    // Validation: button without url, http button url, long button text,
+    // private-IP image (SSRF), http image.
+    for (const bad of [
+      { ...payload, button: { text: 'Open' } },
+      { ...payload, button: { text: 'Open', url: 'http://example.com' } },
+      { ...payload, button: { text: 'x'.repeat(21), url: 'https://example.com' } },
+      { ...payload, imageUrl: 'https://127.0.0.1/secret.jpg' },
+      { ...payload, imageUrl: 'https://192.168.1.1/pic.jpg' },
+      { ...payload, imageUrl: 'http://8.8.8.8/pic.jpg' },
+      { ...payload, imageUrl: 'not-a-url' },
+    ]) {
+      res = await send(bad);
+      assert.equal(res.status, 400, JSON.stringify(bad));
+    }
+    assert.equal(sock.sent.length, 3, 'invalid sends never reach socket');
+  } finally { await close(); }
+});

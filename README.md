@@ -109,6 +109,15 @@ curl -X POST localhost:3000/api/send-message -H 'content-type: application/json'
   -d '{"to":"919999999999","text":"Hello!","recipientOptIn":true}'
 # -> 202 { messageId, status: "queued", sessionId }  (409 if WhatsApp not connected)
 
+# Optional image + caption, and EXPERIMENTAL interactive CTA button:
+#   {"to":"919999999999","text":"Caption","recipientOptIn":true,
+#    "imageUrl":"https://example.com/offer.jpg",
+#    "button":{"text":"Open offer","url":"https://example.com/offer"}}
+# imageUrl must be public https (private/internal hosts rejected, SSRF guard).
+# The button is a native-flow cta_url interactive message, NOT an official
+# Business API template: WhatsApp may not render it on every phone and it
+# carries higher restriction/ban risk. Test on your own number first.
+
 # 6) Usage / messages
 curl localhost:3000/api/usage -H 'x-api-key: <API_KEY>'
 curl localhost:3000/api/messages -H 'x-api-key: <API_KEY>'

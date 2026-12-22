@@ -1,7 +1,7 @@
 import { CopyOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import {
   Alert, App, Button, Card, Checkbox, Col, Empty, Form, Input, Modal, Popconfirm, Progress,
-  Row, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography,
+  Row, Segmented, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography,
 } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -649,6 +649,11 @@ export function SendMessagePage() {
   const sessions = useLoad(() => api.listSessions());
   const list = sessions.data?.sessions ?? [];
   const openSessions = list.filter((x) => x.status === 'open');
+  const msgType = Form.useWatch('msgType', form) ?? 'text';
+  const previewText = Form.useWatch('text', form) as string | undefined;
+  const previewImage = Form.useWatch('imageUrl', form) as string | undefined;
+  const previewButtonText = Form.useWatch('buttonText', form) as string | undefined;
+  const [previewImgBroken, setPreviewImgBroken] = useState(false);
 
   // Preselect the default session if connected, else the first connected one.
   useEffect(() => {
@@ -690,7 +695,7 @@ export function SendMessagePage() {
           action={<Link to="/app/messages">{t('viewMessages')}</Link>} />
       )}
       <Card style={{ maxWidth: 640 }}>
-        <Form form={form} layout="vertical" onFinish={async (values) => {
+        <Form form={form} layout="vertical" initialValues={{ msgType: 'text' }} onFinish={async (values) => {
           if (busy) return;
           const chosen = list.find((x) => x.id === values.sessionId);
           if (!chosen || chosen.status !== 'open') {
@@ -700,7 +705,15 @@ export function SendMessagePage() {
           }
           setBusy(true); setError(null); setResult(null); setNotConnected(false);
           try {
-            const res = await api.sendMessage(values.to.replace(/\D/g, ''), values.text.trim(), values.sessionId);
+            const res = await api.sendMessage(
+              values.to.replace(/\D/g, ''), values.text.trim(), values.sessionId,
+              {
+                imageUrl: values.msgType !== 'text' ? values.imageUrl?.trim() : undefined,
+                button: values.msgType === 'button'
+                  ? { text: values.buttonText.trim(), url: values.buttonUrl.trim() }
+                  : undefined,
+              },
+            );
             setResult(t('messageQueued', { id: res.messageId }));
           } catch (err: any) {
             if (err.status === 409) {
@@ -725,10 +738,85 @@ export function SendMessagePage() {
             ]}>
             <Input placeholder="919999999999" inputMode="tel" autoComplete="tel" style={{ minHeight: 44, fontSize: 16 }} />
           </Form.Item>
+          <Form.Item name="msgType">
+            <Segmented block size="large" options={[
+              { value: 'text', label: t('msgTypeText') },
+              { value: 'image', label: t('msgTypeImage') },
+              { value: 'button', label: t('msgTypeButton') },
+            ]} />
+          </Form.Item>
+          {msgType === 'button' && (
+            <Alert type="warning" showIcon message={t('experimentalButtonWarning')}
+              style={{ marginBottom: 16 }} />
+          )}
+          {msgType !== 'text' && (
+            <Form.Item name="imageUrl" label={t('imageUrlLabel')}
+              rules={[
+                { required: msgType === 'image', message: t('enterImageUrl') },
+                { pattern: /^https:\/\/\S+$/, message: t('validHttpsUrl') },
+              ]}>
+              <Input placeholder="https://example.com/offer.jpg" inputMode="url"
+                onChange={() => setPreviewImgBroken(false)}
+                style={{ minHeight: 44, fontSize: 16 }} />
+            </Form.Item>
+          )}
           <Form.Item name="text" label={t('messageLabel')}
             rules={[{ required: true, whitespace: true, message: t('writeMessage') }, { max: 4096, message: t('tooLong') }]}>
             <Input.TextArea rows={4} maxLength={4096} showCount placeholder={t('messagePlaceholder')} />
           </Form.Item>
+          {msgType === 'button' && (
+            <>
+              <Form.Item name="buttonText" label={t('buttonTextLabel')}
+                rules={[
+                  { required: true, whitespace: true, message: t('enterButtonText') },
+                  { max: 20, message: t('tooLong') },
+                ]}>
+                <Input maxLength={20} showCount placeholder="Open offer"
+                  style={{ minHeight: 44, fontSize: 16 }} />
+              </Form.Item>
+              <Form.Item name="buttonUrl" label={t('buttonUrlLabel')}
+                rules={[
+                  { required: true, message: t('enterButtonUrl') },
+                  { pattern: /^https:\/\/\S+$/, message: t('validHttpsUrl') },
+                ]}>
+                <Input placeholder="https://example.com/offer" inputMode="url"
+                  style={{ minHeight: 44, fontSize: 16 }} />
+              </Form.Item>
+            </>
+          )}
+          {msgType !== 'text' && (
+            <div style={{ marginBottom: 16 }}>
+              <Text type="secondary">{t('previewLabel')}</Text>
+              <div style={{
+                marginTop: 8, maxWidth: 320, background: '#dcf8c6', borderRadius: 12,
+                padding: 8, boxShadow: '0 1px 2px rgba(0,0,0,0.15)',
+              }}>
+                {previewImage && /^https:\/\/\S+$/.test(previewImage.trim()) && !previewImgBroken ? (
+                  <img src={previewImage.trim()} alt="" key={previewImage.trim()}
+                    onError={() => setPreviewImgBroken(true)}
+                    style={{ width: '100%', borderRadius: 8, display: 'block' }} />
+                ) : (
+                  <div style={{
+                    height: 140, borderRadius: 8, background: '#cfe8bd',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    color: '#4a6b3a', fontSize: 32,
+                  }}>🖼</div>
+                )}
+                <div style={{ padding: '8px 4px 4px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                  {previewText?.trim() || t('messagePlaceholder')}
+                </div>
+                {msgType === 'button' && (
+                  <div style={{
+                    marginTop: 8, borderTop: '1px solid rgba(0,0,0,0.12)',
+                    paddingTop: 10, paddingBottom: 4, textAlign: 'center',
+                    color: '#027eb5', fontWeight: 600, overflowWrap: 'anywhere',
+                  }}>
+                    🔗 {previewButtonText?.trim() || 'Open offer'}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
           <Form.Item name="optIn" valuePropName="checked"
             rules={[{ validator: (_r, v) => v ? Promise.resolve()
               : Promise.reject(new Error(t('confirmOptIn'))) }]}>

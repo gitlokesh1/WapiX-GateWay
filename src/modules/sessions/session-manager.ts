@@ -9,6 +9,7 @@ import type { Config } from '../../config/env.js';
 import type { Database } from '../../db/database.js';
 import { newId, nowIso } from '../../lib/crypto.js';
 import { getEffectiveLimits } from '../../lib/plan-limits.js';
+import { buildMessageContent, type OutgoingMessage } from '../../lib/message-content.js';
 import { AuthStateStore, type DbAuthState } from './auth-state.js';
 import {
   ensureDefaultSessionRow, getSessionRow, getSessionRowByExternalId,
@@ -939,8 +940,19 @@ export class SessionManager {
 
   // ---- send -------------------------------------------------------------------
 
-  /** Send via one specific session (queue path). */
+  /** Send text via one specific session (legacy wrapper). */
   async sendTextViaSession(sessionId: string, to: string, text: string): Promise<string | null> {
+    return this.sendContentViaSession(sessionId, to, { text });
+  }
+
+  /**
+   * Send any outgoing payload (text / image+caption / experimental
+   * interactive CTA button) via one specific session (queue path).
+   * The anti-ban wrapped socket is used for every content type.
+   */
+  async sendContentViaSession(
+    sessionId: string, to: string, payload: OutgoingMessage,
+  ): Promise<string | null> {
     const session = this.sessions.get(sessionId);
     if (!session || session.status !== 'open') throw new Error('WhatsApp session is not connected');
     const jid = `${to.replace(/\D/g, '')}@s.whatsapp.net`;
@@ -950,10 +962,10 @@ export class SessionManager {
       // `options` parameter and reads options.circuitBreaker unguarded, so
       // omitting it throws "Cannot read properties of undefined (reading
       // 'circuitBreaker')" on every send.
-      const result = await session.sock.sendMessage(jid, { text }, {});
+      const result = await session.sock.sendMessage(jid, buildMessageContent(payload), {});
       return result?.key?.id ?? null;
     } catch (err: any) {
-      console.error('sendText failed', session.tenantId, sessionId, err?.stack ?? err?.message ?? err);
+      console.error('sendContent failed', session.tenantId, sessionId, err?.stack ?? err?.message ?? err);
       throw new Error(describeSendError(err));
     }
   }

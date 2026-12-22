@@ -24,7 +24,7 @@ export function createApp(
   // sessionDeps is a test seam (mock sockets); production uses real Baileys.
   const sessions = new SessionManager(config, db, webhooks, undefined, opts.sessionDeps ?? {});
   const queue = new MessageQueue(
-    db, (_tenantId, sessionId, to, text) => sessions.sendTextViaSession(sessionId, to, text),
+    db, (_tenantId, sessionId, to, payload) => sessions.sendContentViaSession(sessionId, to, payload),
   );
 
   const app = express();

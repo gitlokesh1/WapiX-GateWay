@@ -575,7 +575,9 @@ export const openApiSpec: Record<string, unknown> = {
           'literal `true`). Returns 202 once queued; poll `GET /api/messages/{id}` for the final',
           'status. Sending pace is limited to WhatsApp-safe rates, so `sent` may lag `queued`.',
           'Choose the sending number with `sessionId` and/or `externalId`; omit both to send',
-          'from your default session.',
+          'from your default session. Optional `imageUrl` sends image + caption; optional',
+          '`button` adds an EXPERIMENTAL interactive CTA URL button (rendering not guaranteed,',
+          'higher ban risk — test on your own number first).',
         ].join('\n'),
         security: eitherAuth,
         parameters: [
@@ -597,7 +599,25 @@ export const openApiSpec: Record<string, unknown> = {
               description: 'Recipient number in international format with country code (10–15 digits; `+`, spaces and dashes are accepted and stripped).',
               example: '919999999999',
             },
-            text: { type: 'string', minLength: 1, maxLength: 4096 },
+            text: {
+              type: 'string', minLength: 1, maxLength: 4096,
+              description: 'Message body, or the caption when imageUrl/button is present.',
+            },
+            imageUrl: {
+              type: 'string', maxLength: 2048,
+              description: 'Optional image from a public https URL (private/internal hosts are rejected). Sent as image + caption, or as the header image when button is present.',
+              example: 'https://example.com/offer.jpg',
+            },
+            button: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['text', 'url'],
+              description: 'EXPERIMENTAL interactive CTA URL button under the text (and optional header image). This is not an official Business API template: WhatsApp may not render it on every phone, and button messages carry higher restriction/ban risk. Test on your own number first; opt-in recipients only.',
+              properties: {
+                text: { type: 'string', minLength: 1, maxLength: 20, example: 'Open offer' },
+                url: { type: 'string', maxLength: 2048, example: 'https://example.com/offer' },
+              },
+            },
             recipientOptIn: {
               type: 'boolean',
               const: true,
@@ -1030,7 +1050,7 @@ export const openApiSpec: Record<string, unknown> = {
         type: 'object',
         required: [
           'id', 'session_id', 'session_name', 'session_external_id', 'recipient',
-          'text', 'status', 'provider_message_id',
+          'text', 'image_url', 'button_text', 'button_url', 'status', 'provider_message_id',
           'error', 'attempts', 'created_at', 'updated_at',
         ],
         properties: {
@@ -1039,7 +1059,10 @@ export const openApiSpec: Record<string, unknown> = {
           session_name: { type: ['string', 'null'], description: 'Sending session name; null if the session was deleted.' },
           session_external_id: { type: ['string', 'null'], description: 'Sending session externalId, if set.' },
           recipient: { type: 'string', description: 'Normalized digits-only recipient number.' },
-          text: { type: 'string' },
+          text: { type: 'string', description: 'Body text, or caption for image/button messages.' },
+          image_url: { type: ['string', 'null'], description: 'Image URL for image/button messages; null for plain text.' },
+          button_text: { type: ['string', 'null'], description: 'Experimental CTA button label; null when no button.' },
+          button_url: { type: ['string', 'null'], description: 'Experimental CTA button URL; null when no button.' },
           status: { type: 'string', enum: ['queued', 'sending', 'sent', 'failed', 'blocked'] },
           provider_message_id: { type: ['string', 'null'], description: 'WhatsApp message id once sent.' },
           error: { type: ['string', 'null'] },

@@ -6,6 +6,7 @@ import type { Database } from '../../db/database.js';
 import { newId, nowIso } from '../../lib/crypto.js';
 import { HttpError } from '../../lib/errors.js';
 import { getEffectiveLimits } from '../../lib/plan-limits.js';
+import { checkWebhookUrlResolved } from '../../lib/url-safety.js';
 import { asyncRoute, requireJwtOrApiKey } from '../../middleware/auth.js';
 import type { MessageQueue } from '../../queue/message-queue.js';
 import { SessionError, type SessionManager } from '../sessions/session-manager.js';
@@ -29,7 +30,17 @@ export const sendMessageSchema = z.object({
     }
     return normalized;
   }),
+  // Body text, or the caption when imageUrl/button is present.
   text: z.string().min(1).max(4096),
+  // Optional image (public https URL only; SSRF-checked in the route
+  // because Baileys fetches it server-side).
+  imageUrl: z.string().trim().min(1).max(2048).optional(),
+  // EXPERIMENTAL interactive CTA URL button (image header optional).
+  // Rendering on recipient phones is not guaranteed.
+  button: z.object({
+    text: z.string().trim().min(1).max(20),
+    url: z.string().trim().min(1).max(2048),
+  }).strict().optional(),
   // Safety rule: only people who opted in / messaged first. No cold bulk.
   recipientOptIn: z.literal(true),
   // Which WhatsApp session (number) sends. Omit both = default session.
@@ -43,6 +54,7 @@ export const sendMessageSchema = z.object({
 // session still list fine, with null session fields.
 const MESSAGE_COLUMNS = `m.id, m.session_id, s.name AS session_name,
   s.external_id AS session_external_id, m.recipient, m.text, m.status,
+  m.image_url, m.button_text, m.button_url,
   m.provider_message_id, m.error, m.attempts, m.created_at, m.updated_at`;
 const MESSAGE_FROM = `FROM messages m
   LEFT JOIN sessions s ON s.id = m.session_id AND s.tenant_id = m.tenant_id`;
@@ -58,9 +70,27 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
       throw new HttpError(400, 'Invalid input. recipientOptIn=true is required (opt-in recipients only)', parsed.error.flatten());
     }
     const tenantId = req.tenantId!;
-    const { to, text, sessionId, externalId } = parsed.data;
+    const { to, text, imageUrl, button, sessionId, externalId } = parsed.data;
     const tenantRow = await db.get('SELECT disabled FROM tenants WHERE id = ?', tenantId);
     if (tenantRow?.disabled) throw new HttpError(403, 'This account is disabled. Contact support.');
+
+    // Image URL is fetched server-side by Baileys: public https only,
+    // private/internal hosts blocked in every environment (SSRF).
+    if (imageUrl) {
+      const check = await checkWebhookUrlResolved(imageUrl, 'production');
+      if (!check.ok) {
+        throw new HttpError(400, check.reason.replace('Webhook', 'imageUrl'));
+      }
+    }
+    if (button) {
+      let buttonUrl: URL;
+      try { buttonUrl = new URL(button.url); } catch {
+        throw new HttpError(400, 'button.url must be a valid https URL');
+      }
+      if (buttonUrl.protocol !== 'https:' || buttonUrl.username || buttonUrl.password) {
+        throw new HttpError(400, 'button.url must be a valid https URL');
+      }
+    }
 
     // Resolve the sending session first: the idempotency hash binds the
     // resolved session, so replaying via sessionId vs externalId of the
@@ -78,7 +108,10 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
       throw new HttpError(400, 'Idempotency-Key must be 8-128 chars [A-Za-z0-9_-]');
     }
     const requestHash = crypto.createHash('sha256')
-      .update(JSON.stringify({ to, text, sessionId: session.id, externalId: session.external_id }))
+      .update(JSON.stringify({
+        to, text, imageUrl: imageUrl ?? null, button: button ?? null,
+        sessionId: session.id, externalId: session.external_id,
+      }))
       .digest('hex');
 
     // Idempotent replay: same key + same payload returns the original message.
@@ -130,10 +163,13 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
       try {
         await db.run(
           `INSERT INTO messages
-             (id, tenant_id, session_id, recipient, text, status, error,
+             (id, tenant_id, session_id, recipient, text, image_url,
+              button_text, button_url, status, error,
               idempotency_key, request_hash, created_at, updated_at)
-           VALUES (?,?,?,?,?,'failed','WhatsApp session is not connected',?,?,?,?)`,
-          id, tenantId, session.id, to, text, idempotencyKey, requestHash, now, now,
+           VALUES (?,?,?,?,?,?,?,?,'failed','WhatsApp session is not connected',?,?,?,?)`,
+          id, tenantId, session.id, to, text, imageUrl ?? null,
+          button?.text ?? null, button?.url ?? null,
+          idempotencyKey, requestHash, now, now,
         );
       } catch (err: any) {
         // Idempotency race: a concurrent request with this key won.
@@ -182,15 +218,18 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
       }
       await tx.run(
         `INSERT INTO messages
-           (id, tenant_id, session_id, recipient, text, status,
+           (id, tenant_id, session_id, recipient, text, image_url,
+            button_text, button_url, status,
             idempotency_key, request_hash, created_at, updated_at)
-         VALUES (?,?,?,?,?,'queued',?,?,?,?)`,
-        id, tenantId, session.id, to, text, idempotencyKey, requestHash, now, now,
+         VALUES (?,?,?,?,?,?,?,?,'queued',?,?,?,?)`,
+        id, tenantId, session.id, to, text, imageUrl ?? null,
+        button?.text ?? null, button?.url ?? null,
+        idempotencyKey, requestHash, now, now,
       );
     });
 
     if (raceWinner) return replay(raceWinner);
-    queue.enqueue(id, tenantId, session.id, to, text);
+    queue.enqueue(id, tenantId, session.id, to, { text, imageUrl: imageUrl ?? null, button: button ?? null });
     res.status(202).json({ ok: true, messageId: id, status: 'queued', sessionId: session.id });
   }));
 
