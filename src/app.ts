@@ -26,6 +26,8 @@ export function createApp(
   const queue = new MessageQueue(
     db, (_tenantId, sessionId, to, payload) => sessions.sendContentViaSession(sessionId, to, payload),
   );
+  // STOP/START confirmations queue through the same per-session chain.
+  sessions.setSystemMessageQueue(queue);
 
   const app = express();
   app.disable('x-powered-by');

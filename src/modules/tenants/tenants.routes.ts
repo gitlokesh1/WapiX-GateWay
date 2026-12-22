@@ -8,6 +8,7 @@ import { getEffectiveLimits } from '../../lib/plan-limits.js';
 import { checkWebhookUrlResolved } from '../../lib/url-safety.js';
 import { asyncRoute, requireJwt, requireJwtOrApiKey } from '../../middleware/auth.js';
 import { ensureDefaultSessionRow } from '../sessions/session-store.js';
+import { DEFAULT_START_REPLY, DEFAULT_STOP_REPLY } from '../../lib/auto-reply.js';
 
 export function tenantRoutes(config: Config, db: Database) {
   const router = Router();
@@ -32,7 +33,8 @@ export function tenantRoutes(config: Config, db: Database) {
     const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
     const usage = await db.get(
       `SELECT COUNT(*) AS c FROM messages WHERE tenant_id = ? AND created_at >= ?
-       AND status IN ('queued','sending','sent')`,
+       AND status IN ('queued','sending','sent')
+       AND COALESCE(is_system, 0) = 0`,
       req.tenantId, monthStart.toISOString(),
     );
     const sessionCount = (await db.get(
@@ -72,6 +74,50 @@ export function tenantRoutes(config: Config, db: Database) {
   router.delete('/tenant/webhook', requireJwt(config, db), asyncRoute(async (req, res) => {
     await db.run('UPDATE tenants SET webhook_url = NULL, webhook_secret = NULL WHERE id = ?', req.tenantId);
     res.json({ ok: true });
+  }));
+
+  // STOP/START auto-reply texts (null = built-in default). The per-send
+  // stopAutoReply flag decides whether a confirmation is sent at all;
+  // these only change its wording.
+  router.get('/tenant/auto-reply', requireJwtOrApiKey(config, db), asyncRoute(async (req, res) => {
+    const tenant = await db.get(
+      'SELECT stop_reply_text, start_reply_text FROM tenants WHERE id = ?', req.tenantId,
+    );
+    if (!tenant) throw new HttpError(404, 'Tenant not found');
+    res.json({
+      stopReplyText: tenant.stop_reply_text ?? null,
+      startReplyText: tenant.start_reply_text ?? null,
+      defaults: {
+        stopReplyText: DEFAULT_STOP_REPLY,
+        startReplyText: DEFAULT_START_REPLY,
+      },
+    });
+  }));
+
+  router.put('/tenant/auto-reply', requireJwtOrApiKey(config, db), asyncRoute(async (req, res) => {
+    const parsed = z.object({
+      stopReplyText: z.string().trim().max(500).nullable().optional(),
+      startReplyText: z.string().trim().max(500).nullable().optional(),
+    }).strict().safeParse(req.body);
+    if (!parsed.success) throw new HttpError(400, 'Invalid auto-reply text (max 500 chars)');
+    const clean = (v: string | null | undefined) => (v ? v : null);
+    await db.run(
+      `UPDATE tenants SET
+         stop_reply_text = CASE WHEN ? = 1 THEN ? ELSE stop_reply_text END,
+         start_reply_text = CASE WHEN ? = 1 THEN ? ELSE start_reply_text END
+       WHERE id = ?`,
+      parsed.data.stopReplyText !== undefined ? 1 : 0, clean(parsed.data.stopReplyText),
+      parsed.data.startReplyText !== undefined ? 1 : 0, clean(parsed.data.startReplyText),
+      req.tenantId,
+    );
+    const tenant = await db.get(
+      'SELECT stop_reply_text, start_reply_text FROM tenants WHERE id = ?', req.tenantId,
+    );
+    res.json({
+      ok: true,
+      stopReplyText: tenant?.stop_reply_text ?? null,
+      startReplyText: tenant?.start_reply_text ?? null,
+    });
   }));
 
   return router;

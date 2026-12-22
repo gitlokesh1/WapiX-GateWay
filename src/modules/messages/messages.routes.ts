@@ -85,6 +85,11 @@ export const sendMessageSchema = z.object({
   }).strict().optional(),
   // Safety rule: only people who opted in / messaged first. No cold bulk.
   recipientOptIn: z.literal(true),
+  // STOP/START auto-reply for this send: when the recipient later taps
+  // Stop / texts STOP (or START), send them one confirmation message.
+  // Default ON; pass false to turn it off for this message. The latest
+  // send to that number decides.
+  stopAutoReply: z.boolean().default(true),
   // Which WhatsApp session (number) sends. Omit both = default session.
   // Both present must refer to the same session.
   sessionId: z.string().trim().min(1).max(128).optional(),
@@ -97,6 +102,7 @@ export const sendMessageSchema = z.object({
 const MESSAGE_COLUMNS = `m.id, m.session_id, s.name AS session_name,
   s.external_id AS session_external_id, m.recipient, m.text, m.status,
   m.image_url, m.button_text, m.button_url, m.buttons_json,
+  m.stop_auto_reply, m.is_system, m.delivered_at, m.read_at,
   m.provider_message_id, m.error, m.attempts, m.created_at, m.updated_at`;
 const MESSAGE_FROM = `FROM messages m
   LEFT JOIN sessions s ON s.id = m.session_id AND s.tenant_id = m.tenant_id`;
@@ -112,7 +118,7 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
       throw new HttpError(400, 'Invalid input. recipientOptIn=true is required (opt-in recipients only)', parsed.error.flatten());
     }
     const tenantId = req.tenantId!;
-    const { to, text, imageUrl, button, buttons, list, sessionId, externalId } = parsed.data;
+    const { to, text, imageUrl, button, buttons, list, sessionId, externalId, stopAutoReply } = parsed.data;
     const tenantRow = await db.get('SELECT disabled FROM tenants WHERE id = ?', tenantId);
     if (tenantRow?.disabled) throw new HttpError(403, 'This account is disabled. Contact support.');
 
@@ -193,7 +199,7 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
     const requestHash = crypto.createHash('sha256')
       .update(JSON.stringify({
         to, text, imageUrl: imageUrl ?? null, button: button ?? null,
-        buttons: payload.buttons, list: payload.list,
+        buttons: payload.buttons, list: payload.list, stopAutoReply,
         sessionId: session.id, externalId: session.external_id,
       }))
       .digest('hex');
@@ -229,7 +235,8 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
     const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
     const usedThisMonth = async (handle: { get: Database['get'] }) => (await handle.get(
       `SELECT COUNT(*) AS c FROM messages WHERE tenant_id = ? AND created_at >= ?
-       AND status IN ('queued','sending','sent')`,
+       AND status IN ('queued','sending','sent')
+       AND COALESCE(is_system, 0) = 0`,
       tenantId, monthStart.toISOString(),
     )).c;
 
@@ -248,11 +255,12 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
         await db.run(
           `INSERT INTO messages
              (id, tenant_id, session_id, recipient, text, image_url,
-              button_text, button_url, buttons_json, status, error,
+              button_text, button_url, buttons_json, stop_auto_reply, status, error,
               idempotency_key, request_hash, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,'failed','WhatsApp session is not connected',?,?,?,?)`,
+           VALUES (?,?,?,?,?,?,?,?,?,?,'failed','WhatsApp session is not connected',?,?,?,?)`,
           id, tenantId, session.id, to, text, imageUrl ?? null,
           button?.text ?? null, button?.url ?? null, buttonsJson(payload),
+          stopAutoReply ? 1 : 0,
           idempotencyKey, requestHash, now, now,
         );
       } catch (err: any) {
@@ -303,11 +311,12 @@ export function messageRoutes(config: Config, db: Database, sessions: SessionMan
       await tx.run(
         `INSERT INTO messages
            (id, tenant_id, session_id, recipient, text, image_url,
-            button_text, button_url, buttons_json, status,
+            button_text, button_url, buttons_json, stop_auto_reply, status,
             idempotency_key, request_hash, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,'queued',?,?,?,?)`,
+         VALUES (?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?)`,
         id, tenantId, session.id, to, text, imageUrl ?? null,
         button?.text ?? null, button?.url ?? null, buttonsJson(payload),
+        stopAutoReply ? 1 : 0,
         idempotencyKey, requestHash, now, now,
       );
     });

@@ -71,7 +71,8 @@ const SCHEMA = `
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
     name TEXT NOT NULL, plan_id TEXT NOT NULL DEFAULT 'free' REFERENCES plans(id),
     webhook_url TEXT, webhook_secret TEXT, created_at TEXT NOT NULL,
-    custom_message_limit INTEGER, custom_max_sessions INTEGER
+    custom_message_limit INTEGER, custom_max_sessions INTEGER,
+    stop_reply_text TEXT, start_reply_text TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_tenants_user ON tenants(user_id);
   CREATE TABLE IF NOT EXISTS api_keys (
@@ -96,6 +97,9 @@ const SCHEMA = `
     session_id TEXT,
     recipient TEXT NOT NULL, text TEXT NOT NULL,
     image_url TEXT, button_text TEXT, button_url TEXT, buttons_json TEXT,
+    stop_auto_reply INTEGER NOT NULL DEFAULT 1,
+    is_system INTEGER NOT NULL DEFAULT 0,
+    delivered_at TEXT, read_at TEXT,
     status TEXT NOT NULL DEFAULT 'queued',
     provider_message_id TEXT, error TEXT, attempts INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -128,6 +132,7 @@ const INDEXES = `
   CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_tenant_idempotency
     ON messages(tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_messages_provider ON messages(provider_message_id);
   CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_tenant_created
     ON webhook_deliveries(tenant_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_sessions_tenant_created ON sessions(tenant_id, created_at);
@@ -160,6 +165,14 @@ const ADDED_COLUMNS: Array<[string, string, string]> = [
   ['messages', 'button_text', 'button_text TEXT'],
   ['messages', 'button_url', 'button_url TEXT'],
   ['messages', 'buttons_json', 'buttons_json TEXT'],
+  // STOP/START auto-reply: per-send opt-in flag (default on), system
+  // confirmation rows (not plan-charged), delivery/read receipt stamps.
+  ['messages', 'stop_auto_reply', 'stop_auto_reply INTEGER NOT NULL DEFAULT 1'],
+  ['messages', 'is_system', 'is_system INTEGER NOT NULL DEFAULT 0'],
+  ['messages', 'delivered_at', 'delivered_at TEXT'],
+  ['messages', 'read_at', 'read_at TEXT'],
+  ['tenants', 'stop_reply_text', 'stop_reply_text TEXT'],
+  ['tenants', 'start_reply_text', 'start_reply_text TEXT'],
   ['users', 'role', "role TEXT NOT NULL DEFAULT 'customer'"],
   ['tenants', 'disabled', 'disabled INTEGER NOT NULL DEFAULT 0'],
   // Per-tenant middleware preset override (NULL = global settings).

@@ -669,9 +669,9 @@ test('webhook message.received payload carries session fields', async () => {
           message: { conversation: 'hello there' },
         }],
       });
-      await waitFor(async () => (delivered.length ? delivered[0] : null), 'webhook delivered');
-      assert.equal(delivered[0].event, 'message.received');
-      assert.deepEqual(delivered[0].payload, {
+      const received = await waitFor(async () =>
+        delivered.find((d) => d.event === 'message.received') ?? null, 'webhook delivered');
+      assert.deepEqual(received.payload, {
         from: '918888888888@s.whatsapp.net',
         participant: null,
         messageId: 'IN1',
@@ -1262,7 +1262,7 @@ test('all buttons + list, reply parse, STOP opt-out, START removes', async () =>
 
     // Mixed CTA trio: url + copy + call.
     let res = await send({
-      to, text: 'Pick one', recipientOptIn: true,
+      to, text: 'Pick one', recipientOptIn: true, stopAutoReply: false,
       buttons: [
         { type: 'url', text: 'Open', url: 'https://example.com' },
         { type: 'copy', text: 'Copy code', copyCode: 'SAVE10' },
@@ -1284,7 +1284,7 @@ test('all buttons + list, reply parse, STOP opt-out, START removes', async () =>
 
     // Reply buttons Yes + Stop.
     res = await send({
-      to, text: 'Continue?', recipientOptIn: true,
+      to, text: 'Continue?', recipientOptIn: true, stopAutoReply: false,
       buttons: [
         { type: 'reply', text: 'Yes', id: 'YES' },
         { type: 'reply', text: 'Stop', id: 'STOP' },
@@ -1299,7 +1299,7 @@ test('all buttons + list, reply parse, STOP opt-out, START removes', async () =>
 
     // List message.
     res = await send({
-      to, text: 'Choose size', recipientOptIn: true,
+      to, text: 'Choose size', recipientOptIn: true, stopAutoReply: false,
       list: {
         buttonText: 'Choose',
         sections: [{ title: 'Sizes', rows: [
@@ -1379,7 +1379,7 @@ test('all buttons + list, reply parse, STOP opt-out, START removes', async () =>
       const rows = await db.all('SELECT * FROM opt_outs WHERE tenant_id = ?', cust.tenant.id);
       return rows.length === 0 ? true : null;
     }, 'opt-out removed by START');
-    res = await send({ to, text: 'welcome back', recipientOptIn: true });
+    res = await send({ to, text: 'welcome back', recipientOptIn: true, stopAutoReply: false });
     assert.equal(res.status, 202);
 
     // Plain-text STOP + dashboard DELETE removal.
@@ -1424,4 +1424,184 @@ test('incoming reply parsing: all response shapes', async () => {
   assert.equal(optKeyword('unsubscribe'), 'stop');
   assert.equal(optKeyword('JOIN'), 'start');
   assert.equal(optKeyword('please stop now'), null);
+});
+
+test('STOP/START auto-reply per-send flag + opt/status/session webhooks', async () => {
+  const http = await import('node:http');
+  const { base, close, sockets, db } = await boot();
+  const captured: Array<{ headers: any; body: any }> = [];
+  const hookServer = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      captured.push({ headers: req.headers, body: JSON.parse(raw || '{}') });
+      res.writeHead(200); res.end('ok');
+    });
+  });
+  await new Promise<void>((r) => hookServer.listen(0, '127.0.0.1', r));
+  const hookUrl = `http://127.0.0.1:${(hookServer.address() as any).port}/hook`;
+  const events = (name: string) => captured.filter((c) => c.body.event === name);
+  try {
+    const cust = await register(base, 'autoreply@test.com');
+    const other = await register(base, 'autoreply2@test.com');
+    const def = (await fetch(`${base}/api/sessions`, { headers: auth(cust.token) })
+      .then((r) => r.json())).sessions[0];
+    const sock = await connectAndOpen(base, cust.token, def.id, sockets);
+    let res = await fetch(`${base}/api/tenant/webhook`, {
+      method: 'PUT', headers: auth(cust.token), body: JSON.stringify({ url: hookUrl }),
+    });
+    assert.equal(res.status, 200);
+    // session.status: connected fired on open (before webhook was set it
+    // may have been dropped); emit open again after a close/open cycle
+    // below. Duplicate open must not duplicate the event.
+    sock.ev.emit('connection.update', { connection: 'open' });
+    await new Promise((r) => setTimeout(r, 200));
+
+    const send = (body: any) => fetch(`${base}/api/send-message`, {
+      method: 'POST', headers: auth(cust.token), body: JSON.stringify(body),
+    });
+    const incoming = (from: string, message: any, id: string) => sock.ev.emit('messages.upsert', {
+      messages: [{ key: { remoteJid: `${from}@s.whatsapp.net`, id, fromMe: false }, message }],
+    });
+    const stopTap = (from: string, id: string) => incoming(from, {
+      interactiveResponseMessage: {
+        body: { text: 'Stop' },
+        nativeFlowResponseMessage: {
+          name: 'quick_reply', paramsJson: JSON.stringify({ id: 'STOP', display_text: 'Stop' }),
+        },
+      },
+    }, id);
+
+    // Default flag ON (omitted): Yes/Stop send to A.
+    const a = '919111111111';
+    const { result, message } = await sendAndWaitSent(base, cust.token, {
+      to: a, text: 'Continue?', recipientOptIn: true,
+      buttons: [
+        { type: 'reply', text: 'Yes', id: 'YES' },
+        { type: 'reply', text: 'Stop', id: 'STOP' },
+      ],
+    });
+    assert.equal(message.stop_auto_reply, 1);
+    const providerId = message.provider_message_id;
+    assert.ok(providerId);
+
+    // Receipts: delivered (dup via both event kinds) then read.
+    sock.ev.emit('messages.update', [{
+      key: { id: providerId, remoteJid: `${a}@s.whatsapp.net`, fromMe: true },
+      update: { status: 3 },
+    }]);
+    sock.ev.emit('message-receipt.update', [{
+      key: { id: providerId, remoteJid: `${a}@s.whatsapp.net`, fromMe: true },
+      receipt: { receiptTimestamp: 123 },
+    }]);
+    sock.ev.emit('messages.update', [{
+      key: { id: providerId, remoteJid: `${a}@s.whatsapp.net`, fromMe: true },
+      update: { status: 3 },
+    }]);
+    await waitFor(async () => events('message.status').length >= 1, 'delivered webhook');
+    sock.ev.emit('messages.update', [{
+      key: { id: providerId, remoteJid: `${a}@s.whatsapp.net`, fromMe: true },
+      update: { status: 4 },
+    }]);
+    await waitFor(async () => events('message.status').length >= 2, 'read webhook');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(events('message.status').map((c) => c.body.data.status),
+      ['delivered', 'read'], 'receipt transitions deduped');
+    assert.equal(events('message.status')[0].body.data.messageId, result.messageId);
+    assert.equal(events('message.status')[0].body.data.to, a);
+    assert.ok(events('message.status')[0].headers['x-gateway-signature']
+      ?.startsWith('sha256='), 'signed delivery');
+    const detail = await fetch(`${base}/api/messages/${result.messageId}`,
+      { headers: auth(cust.token) }).then((r) => r.json());
+    assert.ok(detail.message.delivered_at && detail.message.read_at);
+
+    // STOP tap -> opt_out webhook + one auto-reply confirmation.
+    const sentBefore = sock.sent.length;
+    stopTap(a, 'IN-STOP-A');
+    await waitFor(async () => events('opt_out').length >= 1, 'opt_out webhook');
+    assert.deepEqual(events('opt_out')[0].body.data,
+      { phone: a, source: 'button', sessionId: def.id, externalId: null });
+    assert.equal(events('opt_out')[0].body.tenantId, cust.tenant.id);
+    await waitFor(async () => sock.sent.length > sentBefore, 'stop auto-reply sent');
+    const reply = sock.sent[sock.sent.length - 1];
+    assert.equal(reply.jid, `${a}@s.whatsapp.net`);
+    assert.match(reply.content.text, /no longer receive messages/);
+    assert.deepEqual(reply.options, {}, 'antiban-safe options object');
+    // System row exists but is not plan-charged.
+    const sysRows = await db.all(
+      'SELECT * FROM messages WHERE tenant_id = ? AND is_system = 1', cust.tenant.id);
+    assert.equal(sysRows.length, 1);
+    const usage = await fetch(`${base}/api/usage`, { headers: auth(cust.token) }).then((r) => r.json());
+    assert.equal(usage.usedThisMonth, 1, 'auto-reply not plan-charged');
+
+    // Repeat STOP: no second webhook, no second reply.
+    stopTap(a, 'IN-STOP-A2');
+    await new Promise((r) => setTimeout(r, 1800));
+    assert.equal(events('opt_out').length, 1);
+    assert.equal(sock.sent.length, sentBefore + 1);
+
+    // START -> opt_in webhook + resume confirmation.
+    incoming(a, { conversation: 'START' }, 'IN-START-A');
+    await waitFor(async () => events('opt_in').length >= 1, 'opt_in webhook');
+    assert.equal(events('opt_in')[0].body.data.source, 'text');
+    await waitFor(async () => sock.sent.length > sentBefore + 1, 'start auto-reply sent');
+    assert.match(sock.sent[sock.sent.length - 1].content.text, /subscribed again/);
+
+    // Flag OFF send to B: STOP opts out, webhook fires, NO reply.
+    const b = '919222222222';
+    res = await send({ to: b, text: 'hi', recipientOptIn: true, stopAutoReply: false });
+    assert.equal(res.status, 202);
+    await waitFor(async () => sock.sent.some((x: any) => x.jid === `${b}@s.whatsapp.net`),
+      'B message sent');
+    const sentBeforeB = sock.sent.length;
+    incoming(b, { conversation: 'STOP' }, 'IN-STOP-B');
+    await waitFor(async () => events('opt_out').length >= 2, 'B opt_out webhook');
+    await new Promise((r) => setTimeout(r, 1800));
+    assert.equal(sock.sent.length, sentBeforeB, 'flag off = no auto-reply');
+
+    // Custom texts via settings API; tenant isolation on settings.
+    res = await fetch(`${base}/api/tenant/auto-reply`, {
+      method: 'PUT', headers: auth(cust.token),
+      body: JSON.stringify({ stopReplyText: 'Band kar diya. START likho phir chalu karne ke liye.' }),
+    });
+    assert.equal(res.status, 200);
+    const mine = await fetch(`${base}/api/tenant/auto-reply`,
+      { headers: auth(cust.token) }).then((r) => r.json());
+    assert.match(mine.stopReplyText, /Band kar diya/);
+    assert.ok(mine.defaults.stopReplyText);
+    const theirs = await fetch(`${base}/api/tenant/auto-reply`,
+      { headers: auth(other.token) }).then((r) => r.json());
+    assert.equal(theirs.stopReplyText, null, 'other tenant settings isolated');
+    const c = '919333333333';
+    res = await send({ to: c, text: 'hi', recipientOptIn: true, stopAutoReply: true });
+    assert.equal(res.status, 202);
+    await waitFor(async () => sock.sent.some((x: any) => x.jid === `${c}@s.whatsapp.net`),
+      'C message sent');
+    incoming(c, { conversation: 'STOP' }, 'IN-STOP-C');
+    await waitFor(async () =>
+      sock.sent.some((x: any) => /Band kar diya/.test(x.content.text ?? '')),
+    'custom stop reply sent');
+
+    // session.status transitions: disconnect -> disconnected, reconnect
+    // -> connected, duplicate open deduped.
+    const statusEvents = () => events('session.status').map((x) => x.body.data.status);
+    res = await fetch(`${base}/api/sessions/${def.id}/disconnect`, {
+      method: 'POST', headers: auth(cust.token), body: JSON.stringify({ logout: false }),
+    });
+    assert.equal(res.status, 200);
+    await waitFor(async () => statusEvents().includes('disconnected'), 'disconnected webhook');
+    const sock2 = await connectAndOpen(base, cust.token, def.id, sockets);
+    await waitFor(async () =>
+      statusEvents().filter((x) => x === 'connected').length >= 1, 'connected webhook');
+    sock2.ev.emit('connection.update', { connection: 'open' });
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(statusEvents().filter((x) => x === 'connected').length, 1,
+      'duplicate open deduped');
+    const lastStatus = events('session.status').at(-1);
+    assert.equal(lastStatus.body.data.sessionId, def.id);
+    assert.ok('externalId' in lastStatus.body.data && 'phone' in lastStatus.body.data);
+  } finally {
+    hookServer.close();
+    await close();
+  }
 });

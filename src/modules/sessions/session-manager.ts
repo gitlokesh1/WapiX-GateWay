@@ -11,6 +11,9 @@ import { newId, nowIso } from '../../lib/crypto.js';
 import { getEffectiveLimits } from '../../lib/plan-limits.js';
 import { buildMessageContent, type OutgoingMessage } from '../../lib/message-content.js';
 import { optKeyword, parseIncomingMessage, phoneFromJid as senderPhoneFromJid } from '../../lib/incoming.js';
+import {
+  DEFAULT_START_REPLY, DEFAULT_STOP_REPLY, receiptStatus,
+} from '../../lib/auto-reply.js';
 import { AuthStateStore, type DbAuthState } from './auth-state.js';
 import {
   ensureDefaultSessionRow, getSessionRow, getSessionRowByExternalId,
@@ -148,6 +151,13 @@ export class SessionManager {
   private wrapSocketFn: WrapSocketFn;
   private makeSocketFn: (opts: any) => any;
   private authStore: AuthStateStore;
+  /** STOP/START confirmations go through the message queue (set in app.ts
+   *  after the queue exists; queue sendFn points back here). */
+  private systemQueue: {
+    enqueueSystemMessage(tenantId: string, sessionId: string, to: string, text: string): Promise<string>;
+  } | null = null;
+  /** Last session.status webhook value per session id (dedupe). */
+  private notifiedSessionStatus = new Map<string, string>();
 
   constructor(
     private config: Config,
@@ -166,6 +176,26 @@ export class SessionManager {
       && config.NODE_ENV === 'production') {
       console.warn('SESSION_ENCRYPTION_KEY is short (<32 chars): stored WhatsApp sessions are only as strong as this secret. Use a long random value (64-char hex or base64 32-byte key).');
     }
+  }
+
+  setSystemMessageQueue(queue: NonNullable<SessionManager['systemQueue']>) {
+    this.systemQueue = queue;
+  }
+
+  /**
+   * session.status webhook on real transitions only: repeated close
+   * events / reconnect attempts with the same value are deduped, so a
+   * flapping socket cannot spam the customer's endpoint.
+   */
+  private emitSessionStatus(
+    tenantId: string, sessionId: string, externalId: string | null,
+    phone: string | null, status: 'connected' | 'disconnected' | 'logged_out',
+  ) {
+    if (this.notifiedSessionStatus.get(sessionId) === status) return;
+    this.notifiedSessionStatus.set(sessionId, status);
+    void this.webhooks.deliver(tenantId, 'session.status', {
+      sessionId, externalId, phone, status,
+    }).catch(() => undefined);
   }
 
   /** Admin saved new settings: next session start must re-read them. */
@@ -352,7 +382,13 @@ export class SessionManager {
   async deleteSession(tenantId: string, sessionId: string) {
     const row = await getSessionRow(this.db, tenantId, sessionId);
     if (!row) throw new SessionError(404, 'Session not found');
-    await this.teardownLive(row, { logout: true });
+    const wasLive = await this.teardownLive(row, { logout: true });
+    if (wasLive) {
+      this.emitSessionStatus(
+        tenantId, sessionId, row.external_id ?? null,
+        wasLive.phone ?? row.phone ?? null, 'logged_out');
+    }
+    this.notifiedSessionStatus.delete(sessionId);
     this.adminPaused.delete(sessionId);
     this.pairingAttempts.delete(sessionId);
     const result = await this.db.transaction(async (tx) => {
@@ -757,6 +793,8 @@ export class SessionManager {
         session.reconnectAttempts = 0;
         session.phone = phoneFromJid(sock.user?.id) ?? session.phone ?? null;
         this.setStatus(row, 'open', session.phone);
+        this.emitSessionStatus(
+          tenantId, sessionId, session.externalId, session.phone, 'connected');
       }
       if (connection === 'close') {
         session.status = 'closed';
@@ -769,6 +807,11 @@ export class SessionManager {
         // (401 device removed vs 440 conflict vs 403 forbidden vs 515).
         console.warn('whatsapp session closed', tenantId, sessionId, 'code', disconnectCode ?? 'unknown');
         const loggedOut = disconnectCode === DisconnectReason.loggedOut;
+        if (!session.intentionalClose && !this.shuttingDown) {
+          this.emitSessionStatus(
+            tenantId, sessionId, session.externalId, session.phone ?? null,
+            loggedOut ? 'logged_out' : 'disconnected');
+        }
         // 440 connectionReplaced: another instance/process opened this
         // same session (e.g. Render deploy overlap: old + new instance
         // both restore). Reconnecting here starts a fight — each side
@@ -823,26 +866,20 @@ export class SessionManager {
         if (!msg.message || msg.key.fromMe) continue;
         if (msg.key.remoteJid === 'status@broadcast') continue; // status posts, not chats
         const parsed = parseIncomingMessage(msg.message);
-        // STOP/UNSUBSCRIBE (button tap or plain text) opts the sender
-        // out; START/JOIN opts back in. Direct chats only — a group
-        // participant tapping STOP must not opt out the group.
         const senderPhone = senderPhoneFromJid(msg.key.remoteJid);
         const keyword = optKeyword(
           parsed.buttonReply?.id, parsed.buttonReply?.text,
           parsed.listReply?.id, parsed.text,
         );
-        if (senderPhone && keyword === 'stop') {
-          void this.db.run(
-            `INSERT INTO opt_outs (id, tenant_id, phone, source, created_at)
-             VALUES (?,?,?,?,?)
-             ON CONFLICT (tenant_id, phone) DO NOTHING`,
-            newId(), tenantId, senderPhone,
-            parsed.buttonReply ? 'button' : 'text', nowIso(),
-          ).catch(() => undefined);
-        } else if (senderPhone && keyword === 'start') {
-          void this.db.run(
-            'DELETE FROM opt_outs WHERE tenant_id = ? AND phone = ?',
-            tenantId, senderPhone,
+        // STOP/START (button tap or plain text) flip the opt-out state.
+        // Direct chats only — a group participant tapping STOP must not
+        // opt out the group (senderPhone is null for group JIDs).
+        // Webhook + auto-reply fire only on an actual state change, so
+        // repeat STOPs never re-confirm (no auto-reply loops).
+        if (senderPhone && keyword) {
+          const source = parsed.buttonReply || parsed.listReply ? 'button' : 'text';
+          void this.handleOptKeyword(
+            tenantId, session, senderPhone, keyword, source,
           ).catch(() => undefined);
         }
         // Do not block message processing on a slow customer webhook.
@@ -861,7 +898,129 @@ export class SessionManager {
       }
     });
 
+    // Delivery/read receipts for messages WE sent -> message.status
+    // webhook + delivered_at/read_at stamps. Direct chats only: a group
+    // receipt is per-participant and would falsely mark delivered.
+    sock.ev.on('messages.update', (updates: any) => {
+      for (const entry of updates ?? []) {
+        const status = receiptStatus(entry?.update?.status);
+        if (!status || !entry?.key?.fromMe || !entry.key.id) continue;
+        if (String(entry.key.remoteJid ?? '').endsWith('@g.us')) continue;
+        void this.handleReceipt(tenantId, sessionId, entry.key.id, status)
+          .catch(() => undefined);
+      }
+    });
+    sock.ev.on('message-receipt.update', (updates: any) => {
+      for (const entry of updates ?? []) {
+        if (!entry?.key?.fromMe || !entry.key.id) continue;
+        if (String(entry.key.remoteJid ?? '').endsWith('@g.us')) continue;
+        const receipt = entry.receipt ?? {};
+        const status = receipt.readTimestamp || receipt.playedTimestamp
+          ? 'read' : receipt.receiptTimestamp ? 'delivered' : null;
+        if (!status) continue;
+        void this.handleReceipt(tenantId, sessionId, entry.key.id, status)
+          .catch(() => undefined);
+      }
+    });
+
     return session;
+  }
+
+  /**
+   * STOP/START state change: persist opt-out/in, fire opt_out/opt_in
+   * webhook, and — when the latest outbound (non-system) message to this
+   * number was sent with stopAutoReply on — queue one confirmation via
+   * the system queue (bypasses the opt-out block, not plan-charged,
+   * anti-ban send path). No state change = no webhook, no reply.
+   */
+  private async handleOptKeyword(
+    tenantId: string, session: LiveSession, phone: string,
+    keyword: 'stop' | 'start', source: 'button' | 'text',
+  ) {
+    let changed = false;
+    if (keyword === 'stop') {
+      const res = await this.db.run(
+        `INSERT INTO opt_outs (id, tenant_id, phone, source, created_at)
+         VALUES (?,?,?,?,?)
+         ON CONFLICT (tenant_id, phone) DO NOTHING`,
+        newId(), tenantId, phone, source, nowIso(),
+      );
+      changed = res.changes > 0;
+    } else {
+      const res = await this.db.run(
+        'DELETE FROM opt_outs WHERE tenant_id = ? AND phone = ?', tenantId, phone,
+      );
+      changed = res.changes > 0;
+    }
+    if (!changed) return;
+    void this.webhooks.deliver(
+      tenantId, keyword === 'stop' ? 'opt_out' : 'opt_in',
+      { phone, source, sessionId: session.id, externalId: session.externalId },
+    ).catch(() => undefined);
+
+    const latest = await this.db.get(
+      `SELECT session_id, stop_auto_reply FROM messages
+       WHERE tenant_id = ? AND recipient = ? AND COALESCE(is_system, 0) = 0
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+      tenantId, phone,
+    ).catch(() => null);
+    if (!latest || !latest.stop_auto_reply) return;
+    const tenant = await this.db.get(
+      'SELECT stop_reply_text, start_reply_text, disabled FROM tenants WHERE id = ?',
+      tenantId,
+    ).catch(() => null);
+    if (tenant?.disabled) return;
+    const text = keyword === 'stop'
+      ? (tenant?.stop_reply_text || DEFAULT_STOP_REPLY)
+      : (tenant?.start_reply_text || DEFAULT_START_REPLY);
+    // Reply from the session that sent the prompting message when it is
+    // still open; otherwise the session that received the STOP/START.
+    const replySessionId = latest.session_id
+      && this.sessions.get(latest.session_id)?.status === 'open'
+      ? latest.session_id : session.id;
+    if (this.systemQueue) {
+      await this.systemQueue.enqueueSystemMessage(tenantId, replySessionId, phone, text);
+    } else {
+      // Direct-manager use (tests/tools without app wiring): same wrapped
+      // send path, just without queue pacing.
+      await this.sendContentViaSession(replySessionId, phone, { text })
+        .catch(() => undefined);
+    }
+  }
+
+  /**
+   * One receipt transition. The NULL-stamp UPDATE is the dedupe: only
+   * the first delivered/read stamp wins and fires the webhook, repeats
+   * (messages.update + message-receipt.update both report) are silent.
+   */
+  private async handleReceipt(
+    tenantId: string, sessionId: string, providerMessageId: string,
+    status: 'delivered' | 'read',
+  ) {
+    const column = status === 'read' ? 'read_at' : 'delivered_at';
+    const now = nowIso();
+    // A read implies delivered: stamp delivered_at too (no separate
+    // delivered webhook — the read event supersedes it).
+    const res = await this.db.run(
+      `UPDATE messages SET ${column} = ?, updated_at = ?
+       ${status === 'read' ? ', delivered_at = COALESCE(delivered_at, ?)' : ''}
+       WHERE tenant_id = ? AND session_id = ? AND provider_message_id = ?
+         AND ${column} IS NULL`,
+      ...(status === 'read' ? [now, now, now] : [now, now]),
+      tenantId, sessionId, providerMessageId,
+    );
+    if (!res.changes) return;
+    const row = await this.db.get(
+      `SELECT id, recipient FROM messages
+       WHERE tenant_id = ? AND session_id = ? AND provider_message_id = ?`,
+      tenantId, sessionId, providerMessageId,
+    ).catch(() => null);
+    if (!row) return;
+    void this.webhooks.deliver(tenantId, 'message.status', {
+      messageId: row.id, providerMessageId, status,
+      to: row.recipient, sessionId,
+      externalId: this.sessions.get(sessionId)?.externalId ?? null,
+    }).catch(() => undefined);
   }
 
   // ---- pairing --------------------------------------------------------------
@@ -1048,7 +1207,7 @@ export class SessionManager {
     const inFlight = this.starting.get(row.id);
     if (inFlight) await inFlight.catch(() => undefined);
     const session = this.sessions.get(row.id);
-    if (!session) return;
+    if (!session) return null;
     session.intentionalClose = true; // close handler must not auto-reconnect
     if (session.reconnectTimer) clearTimeout(session.reconnectTimer);
     try {
@@ -1063,6 +1222,7 @@ export class SessionManager {
     try { session.sock.ev?.removeAllListeners?.(); } catch { /* ignore */ }
     await session.auth?.flush().catch(() => undefined);
     if (this.sessions.get(row.id) === session) this.sessions.delete(row.id);
+    return session;
   }
 
   /** Legacy: disconnect the tenant's default session. */
@@ -1073,7 +1233,12 @@ export class SessionManager {
 
   async disconnectSession(row: SessionRow, logout = false) {
     this.adminPaused.delete(row.id);
-    await this.teardownLive(row, { logout });
+    const wasLive = await this.teardownLive(row, { logout });
+    if (wasLive) {
+      this.emitSessionStatus(
+        row.tenant_id, row.id, row.external_id ?? null,
+        wasLive.phone ?? row.phone ?? null, logout ? 'logged_out' : 'disconnected');
+    }
     this.setStatus(row, 'closed', logout ? null : undefined);
     if (logout) {
       // Remove stored credentials (DB + files) so the number must scan QR /

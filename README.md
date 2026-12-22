@@ -124,6 +124,11 @@ curl -X POST localhost:3000/api/send-message -H 'content-type: application/json'
 # STOP/UNSUBSCRIBE (button or text) opts the number out: sends then
 # return 403 until START/JOIN or DELETE /api/opt-outs/{phone}
 # (GET /api/opt-outs lists them).
+# stopAutoReply (default true; dashboard Send page switch): when the
+# recipient later sends STOP/START they get one confirmation message
+# (not plan-charged; latest send to that number decides). Wording via
+# GET/PUT /api/tenant/auto-reply {stopReplyText, startReplyText}
+# (null/empty = default). Repeat STOP/START never re-confirms.
 # The button is a native-flow cta_url interactive message, NOT an official
 # Business API template: WhatsApp may not render it on every phone and it
 # carries higher restriction/ban risk. Test on your own number first.
@@ -235,6 +240,12 @@ Scaling beyond one box needs session sharding (sticky tenant->instance
 routing or a session-owner service) plus Redis/BullMQ — not built yet.
 
 Webhook signature: header `x-gateway-signature: sha256=HMAC_SHA256(webhookSecret, rawBody)`.
+All events share the envelope `{ tenantId, event, data, sentAt }` and the
+same signed delivery + retry + log path:
+`message.received` (incoming, incl. buttonReply/listReply),
+`opt_out` / `opt_in` (STOP/START state changes only, `{phone, source, sessionId, externalId}`),
+`message.status` (`delivered`/`read` transitions, direct chats only),
+`session.status` (`connected`/`disconnected`/`logged_out` transitions, deduped).
 
 ## Security review fixes (v0.3)
 

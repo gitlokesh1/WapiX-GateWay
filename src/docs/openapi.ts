@@ -120,8 +120,15 @@ export const openApiSpec: Record<string, unknown> = {
       '## Webhooks',
       '',
       'Set a webhook with `PUT /api/tenant/webhook` (JWT only; there is no GET endpoint — the',
-      'current URL is visible as `tenant.webhook_url` in `GET /api/auth/me`). Incoming WhatsApp',
-      'messages are POSTed to your URL as JSON:',
+      'current URL is visible as `tenant.webhook_url` in `GET /api/auth/me`). Events are',
+      'POSTed to your URL as JSON with the same envelope `{ tenantId, event, data, sentAt }`:',
+      '',
+      '- `message.received` — incoming WhatsApp message (button/list taps in `data.buttonReply` / `data.listReply`)',
+      '- `opt_out` / `opt_in` — a number sent STOP/UNSUBSCRIBE or START/JOIN (state changes only)',
+      '- `message.status` — your sent message was `delivered` or `read` (direct chats)',
+      '- `session.status` — a number went `connected` / `disconnected` / `logged_out` (transitions only)',
+      '',
+      'Example:',
       '',
       '```json',
       '{ "tenantId": "...", "event": "message.received",',
@@ -669,6 +676,11 @@ export const openApiSpec: Record<string, unknown> = {
               const: true,
               description: 'Must be exactly `true`: you confirm the recipient opted in to messages from you.',
             },
+            stopAutoReply: {
+              type: 'boolean',
+              default: true,
+              description: 'When this recipient later taps Stop or texts STOP/START, send them one confirmation message (wording via PUT /api/tenant/auto-reply). Default true; the latest send to that number decides. The confirmation is not charged against your plan.',
+            },
             sessionId: {
               type: 'string',
               description: 'Id of the session (number) to send from. Omit to use the default session.',
@@ -840,6 +852,62 @@ export const openApiSpec: Record<string, unknown> = {
         },
       },
     },
+    '/api/tenant/auto-reply': {
+      get: {
+        tags: ['Webhooks'],
+        summary: 'STOP/START auto-reply wording',
+        description: 'Current custom texts (null = built-in default) plus the defaults. Whether a confirmation is sent is decided per send by `stopAutoReply` on POST /api/send-message (default true).',
+        security: eitherAuth,
+        responses: {
+          200: ok('Auto-reply settings.', {
+            type: 'object',
+            required: ['stopReplyText', 'startReplyText', 'defaults'],
+            properties: {
+              stopReplyText: { type: ['string', 'null'] },
+              startReplyText: { type: ['string', 'null'] },
+              defaults: {
+                type: 'object',
+                required: ['stopReplyText', 'startReplyText'],
+                properties: {
+                  stopReplyText: { type: 'string', example: 'You will no longer receive messages from us. Reply START to resume.' },
+                  startReplyText: { type: 'string', example: 'You are subscribed again. Reply STOP to stop messages.' },
+                },
+              },
+            },
+          }),
+          401: unauthorized,
+          429: tooMany,
+        },
+      },
+      put: {
+        tags: ['Webhooks'],
+        summary: 'Set STOP/START auto-reply wording',
+        description: 'Set either text (max 500 chars); null or empty restores the default. Omitted fields are left unchanged.',
+        security: eitherAuth,
+        requestBody: body({
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            stopReplyText: { type: ['string', 'null'], maxLength: 500 },
+            startReplyText: { type: ['string', 'null'], maxLength: 500 },
+          },
+        }),
+        responses: {
+          200: ok('Auto-reply settings saved.', {
+            type: 'object',
+            required: ['ok', 'stopReplyText', 'startReplyText'],
+            properties: {
+              ok: { type: 'boolean', const: true },
+              stopReplyText: { type: ['string', 'null'] },
+              startReplyText: { type: ['string', 'null'] },
+            },
+          }),
+          400: err('Invalid auto-reply text.'),
+          401: unauthorized,
+          429: tooMany,
+        },
+      },
+    },
   },
   webhooks: {
     messageReceived: {
@@ -866,19 +934,6 @@ export const openApiSpec: Record<string, unknown> = {
           properties: {
             tenantId: { type: 'string' },
             event: { type: 'string', const: 'message.received' },
-            buttonReply: {
-              type: ['object', 'null'],
-              description: 'Set when the sender tapped a reply button: {id, text}. id STOP also opts the number out.',
-              properties: { id: { type: 'string' }, text: { type: 'string' } },
-            },
-            listReply: {
-              type: ['object', 'null'],
-              description: 'Set when the sender picked a list row: {id, title, description}.',
-              properties: {
-                id: { type: 'string' }, title: { type: 'string' },
-                description: { type: ['string', 'null'] },
-              },
-            },
             data: {
               type: 'object',
               required: ['from', 'messageId', 'text', 'sessionId', 'externalId', 'sessionPhone'],
@@ -890,6 +945,19 @@ export const openApiSpec: Record<string, unknown> = {
                 sessionId: { type: 'string', description: 'Session (number) that received the message.' },
                 externalId: { type: ['string', 'null'], description: 'Your externalId for that session, if set.', example: 'user_123' },
                 sessionPhone: { type: ['string', 'null'], description: 'The receiving WhatsApp number (digits), if known.' },
+                buttonReply: {
+                  type: ['object', 'null'],
+                  description: 'Set when the sender tapped a reply button: {id, text}. id STOP also opts the number out.',
+                  properties: { id: { type: 'string' }, text: { type: 'string' } },
+                },
+                listReply: {
+                  type: ['object', 'null'],
+                  description: 'Set when the sender picked a list row: {id, title, description}.',
+                  properties: {
+                    id: { type: 'string' }, title: { type: 'string' },
+                    description: { type: ['string', 'null'] },
+                  },
+                },
               },
             },
             sentAt: { type: 'string', format: 'date-time' },
@@ -898,6 +966,112 @@ export const openApiSpec: Record<string, unknown> = {
         responses: {
           200: { description: 'Your endpoint acknowledges receipt (any 2xx works).' },
         },
+      },
+    },
+    optOut: {
+      post: {
+        summary: 'Number opted out (STOP) — sent to your webhook URL',
+        description: 'Fired once when a number actually opts out (STOP/UNSUBSCRIBE button tap or text). Repeat STOPs do not re-fire. Further sends to the number return 403 until START/JOIN.',
+        requestBody: body({
+          type: 'object',
+          required: ['tenantId', 'event', 'data', 'sentAt'],
+          properties: {
+            tenantId: { type: 'string' },
+            event: { type: 'string', const: 'opt_out' },
+            data: {
+              type: 'object',
+              required: ['phone', 'source', 'sessionId', 'externalId'],
+              properties: {
+                phone: { type: 'string', example: '919999999999' },
+                source: { type: 'string', enum: ['button', 'text'] },
+                sessionId: { type: 'string' },
+                externalId: { type: ['string', 'null'] },
+              },
+            },
+            sentAt: { type: 'string', format: 'date-time' },
+          },
+        }),
+        responses: { 200: { description: 'Your endpoint acknowledges receipt (any 2xx works).' } },
+      },
+    },
+    optIn: {
+      post: {
+        summary: 'Number opted back in (START) — sent to your webhook URL',
+        description: 'Fired once when an opted-out number sends START/JOIN. A START from a number that was not opted out does not fire this.',
+        requestBody: body({
+          type: 'object',
+          required: ['tenantId', 'event', 'data', 'sentAt'],
+          properties: {
+            tenantId: { type: 'string' },
+            event: { type: 'string', const: 'opt_in' },
+            data: {
+              type: 'object',
+              required: ['phone', 'source', 'sessionId', 'externalId'],
+              properties: {
+                phone: { type: 'string', example: '919999999999' },
+                source: { type: 'string', enum: ['button', 'text'] },
+                sessionId: { type: 'string' },
+                externalId: { type: ['string', 'null'] },
+              },
+            },
+            sentAt: { type: 'string', format: 'date-time' },
+          },
+        }),
+        responses: { 200: { description: 'Your endpoint acknowledges receipt (any 2xx works).' } },
+      },
+    },
+    messageStatus: {
+      post: {
+        summary: 'Sent message delivered/read — sent to your webhook URL',
+        description: 'Fired once per transition (delivered, then read) for direct chats. Group receipts are not reported. `messageId` is the id returned by POST /api/send-message.',
+        requestBody: body({
+          type: 'object',
+          required: ['tenantId', 'event', 'data', 'sentAt'],
+          properties: {
+            tenantId: { type: 'string' },
+            event: { type: 'string', const: 'message.status' },
+            data: {
+              type: 'object',
+              required: ['messageId', 'providerMessageId', 'status', 'to', 'sessionId', 'externalId'],
+              properties: {
+                messageId: { type: 'string' },
+                providerMessageId: { type: 'string' },
+                status: { type: 'string', enum: ['delivered', 'read'] },
+                to: { type: 'string', example: '919999999999' },
+                sessionId: { type: 'string' },
+                externalId: { type: ['string', 'null'] },
+              },
+            },
+            sentAt: { type: 'string', format: 'date-time' },
+          },
+        }),
+        responses: { 200: { description: 'Your endpoint acknowledges receipt (any 2xx works).' } },
+      },
+    },
+    sessionStatus: {
+      post: {
+        summary: 'WhatsApp number connected/disconnected/logged out — sent to your webhook URL',
+        description: 'Fired on state transitions only (duplicates deduped). `logged_out` means the device was unlinked and must pair again; `disconnected` may auto-reconnect.',
+        requestBody: body({
+          type: 'object',
+          required: ['tenantId', 'event', 'data', 'sentAt'],
+          properties: {
+            tenantId: { type: 'string' },
+            event: { type: 'string', const: 'session.status' },
+            data: {
+              type: 'object',
+              required: ['sessionId', 'externalId', 'phone', 'status'],
+              properties: {
+                sessionId: { type: 'string' },
+                externalId: { type: ['string', 'null'], example: 'user_123' },
+                phone: { type: ['string', 'null'], example: '917777777777' },
+                status: { type: 'string', enum: ['connected', 'disconnected', 'logged_out'] },
+              },
+            },
+            sentAt: { type: 'string', format: 'date-time' },
+          },
+        }),
+        responses: { 200: { description: 'Your endpoint acknowledges receipt (any 2xx works).' } },
       },
     },
   },
@@ -1164,6 +1338,10 @@ export const openApiSpec: Record<string, unknown> = {
           button_url: { type: ['string', 'null'], description: 'Legacy single CTA button URL; null when none.' },
           buttons: { type: ['array', 'null'], description: 'Experimental buttons sent with this message; null for plain text/image.', items: { type: 'object' } },
           list: { type: ['object', 'null'], description: 'Experimental single_select list sent; null otherwise.' },
+          stop_auto_reply: { type: 'integer', enum: [0, 1], description: 'STOP/START confirmation enabled for this send.' },
+          is_system: { type: 'integer', enum: [0, 1], description: '1 for STOP/START confirmation messages (not plan-charged).' },
+          delivered_at: { type: ['string', 'null'], format: 'date-time', description: 'When WhatsApp reported delivery (direct chats).' },
+          read_at: { type: ['string', 'null'], format: 'date-time', description: 'When the recipient read it, if read receipts are on.' },
           status: { type: 'string', enum: ['queued', 'sending', 'sent', 'failed', 'blocked'] },
           provider_message_id: { type: ['string', 'null'], description: 'WhatsApp message id once sent.' },
           error: { type: ['string', 'null'] },

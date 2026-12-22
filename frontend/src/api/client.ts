@@ -39,6 +39,8 @@ export interface MessageRow {
   session_id?: string | null; session_name?: string | null; session_external_id?: string | null;
   image_url?: string | null; button_text?: string | null; button_url?: string | null;
   buttons?: OutgoingButton[] | null; list?: OutgoingList | null;
+  stop_auto_reply?: number; is_system?: number;
+  delivered_at?: string | null; read_at?: string | null;
 }
 export type OutgoingButton =
   | { type: 'url'; text: string; url: string }
@@ -50,6 +52,10 @@ export interface OutgoingList {
   sections: Array<{ title?: string; rows: Array<{ id: string; title: string; description?: string }> }>;
 }
 export interface OptOutRow { id: string; phone: string; source: string; created_at: string }
+export interface AutoReplySettings {
+  stopReplyText: string | null; startReplyText: string | null;
+  defaults?: { stopReplyText: string; startReplyText: string };
+}
 export interface AdminStats {
   users: number; tenants: number; disabledTenants: number;
   messagesThisMonth: number; messagesTotal: number; activeSessions: number;
@@ -191,7 +197,7 @@ export const api = {
   sendMessage: (
     to: string, text: string, sessionId?: string,
     extras?: { imageUrl?: string; button?: { text: string; url: string };
-      buttons?: OutgoingButton[]; list?: OutgoingList },
+      buttons?: OutgoingButton[]; list?: OutgoingList; stopAutoReply?: boolean },
   ) =>
     post<{ ok: boolean; messageId: string; status: string; sessionId?: string }>('/api/send-message',
       {
@@ -201,6 +207,7 @@ export const api = {
         ...(extras?.button ? { button: extras.button } : {}),
         ...(extras?.buttons?.length ? { buttons: extras.buttons } : {}),
         ...(extras?.list ? { list: extras.list } : {}),
+        ...(extras?.stopAutoReply !== undefined ? { stopAutoReply: extras.stopAutoReply } : {}),
       }),
   optOuts: () => request<{ optOuts: OptOutRow[] }>('/api/opt-outs'),
   removeOptOut: (phone: string) =>
@@ -218,6 +225,11 @@ export const api = {
       method: 'PUT', body: JSON.stringify(secret ? { url, secret } : { url }),
     }),
   deleteWebhook: () => request<{ ok: boolean }>('/api/tenant/webhook', { method: 'DELETE' }),
+  autoReplySettings: () => request<AutoReplySettings>('/api/tenant/auto-reply'),
+  saveAutoReplySettings: (stopReplyText: string | null, startReplyText: string | null) =>
+    request<{ ok: boolean } & AutoReplySettings>('/api/tenant/auto-reply', {
+      method: 'PUT', body: JSON.stringify({ stopReplyText, startReplyText }),
+    }),
 
   adminStats: () => request<AdminStats>('/api/admin/stats'),
   adminTenants: (limit: number, offset: number, search?: string) => {

@@ -1,7 +1,7 @@
 import { CopyOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import {
   Alert, App, Button, Card, Checkbox, Col, Collapse, Empty, Form, Input, Modal, Popconfirm, Progress,
-  Row, Segmented, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography,
+  Row, Segmented, Select, Space, Spin, Statistic, Switch, Table, Tabs, Tag, Typography,
 } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -656,6 +656,11 @@ export function SendMessagePage() {
   type BtnDraft = { type: OutgoingButton['type']; text: string; value: string };
   const [btnDrafts, setBtnDrafts] = useState<BtnDraft[]>([{ type: 'url', text: '', value: '' }]);
   const optOuts = useLoad(() => api.optOuts());
+  // STOP/START auto-reply switch: default ON, last choice remembered.
+  const [stopAutoReply, setStopAutoReply] = useState<boolean>(() => {
+    try { return localStorage.getItem('wapix_stop_auto_reply') !== '0'; }
+    catch { return true; }
+  });
   const setBtn = (i: number, patch: Partial<BtnDraft>) =>
     setBtnDrafts((prev) => prev.map((b, j) => (j === i ? { ...b, ...patch } : b)));
   const replyMixed = btnDrafts.some((b) => b.type === 'reply')
@@ -747,7 +752,7 @@ export function SendMessagePage() {
               values.to.replace(/\D/g, ''), values.text.trim(), values.sessionId,
               {
                 imageUrl: values.msgType !== 'text' ? values.imageUrl?.trim() || undefined : undefined,
-                buttons, list,
+                buttons, list, stopAutoReply,
               },
             );
             setResult(t('messageQueued', { id: res.messageId }));
@@ -897,6 +902,19 @@ export function SendMessagePage() {
               </div>
             </div>
           )}
+          <div style={{ marginBottom: 16 }}>
+            <Space align="center" wrap>
+              <Switch checked={stopAutoReply} aria-label={t('stopAutoReplyLabel')}
+                style={{ minWidth: 52, height: 32 }}
+                onChange={(checked) => {
+                  setStopAutoReply(checked);
+                  try { localStorage.setItem('wapix_stop_auto_reply', checked ? '1' : '0'); }
+                  catch { /* private mode */ }
+                }} />
+              <Text strong>{t('stopAutoReplyLabel')}</Text>
+            </Space>
+            <div><Text type="secondary">{t('stopAutoReplyHelp')}</Text></div>
+          </div>
           <Form.Item name="optIn" valuePropName="checked"
             rules={[{ validator: (_r, v) => v ? Promise.resolve()
               : Promise.reject(new Error(t('confirmOptIn'))) }]}>
@@ -1041,6 +1059,17 @@ export function WebhookPage() {
   const [busy, setBusy] = useState(false);
   const [savedSecret, setSavedSecret] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const autoReply = useLoad(() => api.autoReplySettings());
+  const [replyForm] = Form.useForm();
+  useEffect(() => {
+    if (autoReply.data) {
+      replyForm.setFieldsValue({
+        stopReplyText: autoReply.data.stopReplyText ?? '',
+        startReplyText: autoReply.data.startReplyText ?? '',
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoReply.data]);
 
   return (
     <>
@@ -1101,6 +1130,42 @@ export function WebhookPage() {
           </Space>
         </Form>
       </Card>
+      <Card style={{ maxWidth: 640, marginTop: 16 }} title={t('webhookEventsTitle')}>
+        <Paragraph type="secondary" style={{ marginBottom: 0 }}>{t('webhookEventsHelp')}</Paragraph>
+      </Card>
+      <Collapse style={{ maxWidth: 640, marginTop: 16 }} items={[{
+        key: 'autoreply',
+        label: t('autoReplyTextsTitle'),
+        children: (
+          <>
+            <Paragraph type="secondary">{t('autoReplyTextsHelp')}</Paragraph>
+            <Form form={replyForm} layout="vertical" onFinish={async (values) => {
+              try {
+                await api.saveAutoReplySettings(
+                  values.stopReplyText?.trim() || null,
+                  values.startReplyText?.trim() || null,
+                );
+                message.success(t('autoReplySaved'));
+                autoReply.reload();
+              } catch (err: any) { message.error(err.message); }
+            }}>
+              <Form.Item name="stopReplyText" label={t('stopReplyTextLabel')}
+                rules={[{ max: 500, message: t('tooLong') }]}>
+                <Input.TextArea rows={2} maxLength={500} showCount
+                  placeholder={autoReply.data?.defaults?.stopReplyText} />
+              </Form.Item>
+              <Form.Item name="startReplyText" label={t('startReplyTextLabel')}
+                rules={[{ max: 500, message: t('tooLong') }]}>
+                <Input.TextArea rows={2} maxLength={500} showCount
+                  placeholder={autoReply.data?.defaults?.startReplyText} />
+              </Form.Item>
+              <Button type="primary" htmlType="submit" style={{ minHeight: 44 }}>
+                {t('save')}
+              </Button>
+            </Form>
+          </>
+        ),
+      }]} />
     </>
   );
 }

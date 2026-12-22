@@ -35,7 +35,8 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
     const disabledTenants = (await db.get('SELECT COUNT(*) AS c FROM tenants WHERE disabled = 1')).c;
     const messagesThisMonth = (await db.get(
       `SELECT COUNT(*) AS c FROM messages WHERE created_at >= ?
-       AND status IN ('queued','sending','sent')`, monthStartIso(),
+       AND status IN ('queued','sending','sent')
+       AND COALESCE(is_system, 0) = 0`, monthStartIso(),
     )).c;
     const messagesTotal = (await db.get('SELECT COUNT(*) AS c FROM messages')).c;
     // Live sockets are the truth; stored 'open' can be stale after a crash
@@ -88,6 +89,7 @@ export function adminRoutes(config: Config, db: Database, sessions?: SessionMana
        LEFT JOIN sessions s ON s.tenant_id = t.id AND s.is_default = 1
        LEFT JOIN (SELECT tenant_id, COUNT(*) AS used FROM messages
                     WHERE created_at >= ? AND status IN ('queued','sending','sent')
+                      AND COALESCE(is_system, 0) = 0
                     GROUP BY tenant_id) mu ON mu.tenant_id = t.id
        ${where}
        ORDER BY t.created_at DESC LIMIT ? OFFSET ?`,

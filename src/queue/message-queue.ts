@@ -1,5 +1,5 @@
 import type { Database } from '../db/database.js';
-import { nowIso } from '../lib/crypto.js';
+import { newId, nowIso } from '../lib/crypto.js';
 import { parseButtonsJson, type OutgoingMessage } from '../lib/message-content.js';
 
 export type SendFn = (
@@ -17,20 +17,34 @@ const BLOCKED = /timelock|rate.?limit|too many|paused|blocked by|reachout/i;
  * errors only. Production: Redis + BullMQ (same interface).
  * NOTE: anti-ban pacing itself is inside baileys-antiban, not here.
  */
+export interface EnqueueOptions {
+  /** System confirmations (STOP/START auto-reply) must reach a number
+   *  that just opted out — that one message is the confirmation itself. */
+  bypassOptOut?: boolean;
+  /** Small human-like pause before this message joins the session chain. */
+  delayMs?: number;
+}
+
 export class MessageQueue {
   private chains = new Map<string, Promise<void>>(); // keyed by session id
   private active = new Set<string>(); // message ids queued/processing here
   private stopped = false;
   constructor(private db: Database, private sendFn: SendFn) {}
 
-  enqueue(messageId: string, tenantId: string, sessionId: string, to: string, payload: OutgoingMessage) {
+  enqueue(
+    messageId: string, tenantId: string, sessionId: string, to: string,
+    payload: OutgoingMessage, opts: EnqueueOptions = {},
+  ) {
     // Same message enqueued twice (e.g. boot recovery racing a live
     // enqueue) must never send twice.
     if (this.active.has(messageId)) return this.chains.get(sessionId) ?? Promise.resolve();
     this.active.add(messageId);
     const prev = this.chains.get(sessionId) ?? Promise.resolve();
     const next: Promise<void> = prev
-      .then(() => this.process(messageId, tenantId, sessionId, to, payload))
+      .then(async () => {
+        if (opts.delayMs) await new Promise((r) => setTimeout(r, opts.delayMs));
+        return this.process(messageId, tenantId, sessionId, to, payload, opts);
+      })
       .catch(() => undefined)
       .finally(() => {
         this.active.delete(messageId);
@@ -52,7 +66,7 @@ export class MessageQueue {
   async recoverQueued(limit = 1000): Promise<number> {
     const rows = await this.db.all(
       `SELECT id, tenant_id, session_id, recipient, text,
-              image_url, button_text, button_url, buttons_json FROM messages
+              image_url, button_text, button_url, buttons_json, is_system FROM messages
        WHERE status = 'queued' AND session_id IS NOT NULL
        ORDER BY created_at, id LIMIT ?`,
       limit,
@@ -64,9 +78,34 @@ export class MessageQueue {
         button: row.button_text && row.button_url
           ? { text: row.button_text, url: row.button_url } : null,
         ...parseButtonsJson(row.buttons_json),
-      });
+      }, { bypassOptOut: Boolean(row.is_system) });
     }
     return rows.length;
+  }
+
+  /**
+   * Queue a system confirmation (STOP/START auto-reply). Recorded as a
+   * normal message row with is_system=1 so it shows in history and gets
+   * delivery receipts, but it is NOT plan-charged (usage counts exclude
+   * is_system) and it bypasses the opt-out block — it IS the opt-out
+   * confirmation. Still goes through the per-session chain and the
+   * anti-ban wrapped send path, after a short human-like delay.
+   */
+  async enqueueSystemMessage(
+    tenantId: string, sessionId: string, to: string, text: string,
+  ): Promise<string> {
+    const id = newId();
+    const now = nowIso();
+    await this.db.run(
+      `INSERT INTO messages
+         (id, tenant_id, session_id, recipient, text, status, is_system,
+          stop_auto_reply, created_at, updated_at)
+       VALUES (?,?,?,?,?,'queued',1,0,?,?)`,
+      id, tenantId, sessionId, to, text, now, now,
+    );
+    this.enqueue(id, tenantId, sessionId, to, { text },
+      { bypassOptOut: true, delayMs: 1200 });
+    return id;
   }
 
   /** Stop accepting retries and wait (bounded) for in-flight sends. */
@@ -84,13 +123,16 @@ export class MessageQueue {
       .catch(() => undefined); /* DB may be closing during shutdown */
   }
 
-  private async process(messageId: string, tenantId: string, sessionId: string, to: string, payload: OutgoingMessage) {
+  private async process(
+    messageId: string, tenantId: string, sessionId: string, to: string,
+    payload: OutgoingMessage, opts: EnqueueOptions = {},
+  ) {
     for (let attempt = 1; attempt <= 3; attempt++) {
       // A tenant disabled after enqueue must not get queued sends
       // delivered (the route check only covers new sends).
       const tenant = await this.db
         .get('SELECT disabled FROM tenants WHERE id = ?', tenantId).catch(() => null);
-      const optedOut = await this.db
+      const optedOut = opts.bypassOptOut ? null : await this.db
         .get('SELECT id FROM opt_outs WHERE tenant_id = ? AND phone = ?', tenantId, to)
         .catch(() => null);
       if (optedOut) {
