@@ -82,8 +82,10 @@ curl localhost:3000/api/sessions/status -H 'x-api-key: <API_KEY>'
 # status includes hasStoredSession / canRestart / lastConnectedAt
 # While status is "qr", the session object also carries qrLink: a
 # https://wa.me/settings/linked_devices#... URL. Opening it on the phone
-# that has WhatsApp links the device without scanning (dashboard shows an
-# "Open WhatsApp to Link" button). It expires with the QR and is a secret
+# that has WhatsApp starts linking, but WhatsApp may still demand a QR
+# rescan (companion_reg_refresh), so the dashboard no longer shows it;
+# pairing code (copy + open WhatsApp) is the same-phone path. It expires
+# with the QR and is a secret
 # like the QR itself — never log or share a fresh link.
 
 # 3c) Restart session from stored auth (no QR/pairing code) — e.g. after a

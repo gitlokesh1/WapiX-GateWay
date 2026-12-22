@@ -951,7 +951,7 @@ export const openApiSpec: Record<string, unknown> = {
           status: ref('SessionState'),
           phone: { type: ['string', 'null'], description: 'Connected WhatsApp number (digits), if known.' },
           qrDataUrl: { type: ['string', 'null'], description: 'QR code as a data URL while `status` is `qr`, else null.' },
-          qrLink: { type: ['string', 'null'], format: 'uri', description: 'Same-phone link URL (`https://wa.me/settings/linked_devices#...`) while `status` is `qr`, else null. Open it on the phone that has WhatsApp to link without scanning the QR. It expires with the QR and is a secret like the QR itself — anyone holding a fresh link can link the device, so never log or share it.' },
+          qrLink: { type: ['string', 'null'], format: 'uri', description: 'Same-phone link URL (`https://wa.me/settings/linked_devices#...`) while `status` is `qr`, else null. Opening it on the phone that has WhatsApp starts linking, but WhatsApp may still ask to scan the QR again (companion_reg_refresh), so same-phone linking is not guaranteed — pairing code is the reliable same-phone path. It expires with the QR and is a secret like the QR itself — anyone holding a fresh link can link the device, so never log or share it.' },
           qrExpiresAt: { type: ['string', 'null'], format: 'date-time' },
           hasStoredSession: { type: 'boolean', description: 'Saved (paired) credentials exist for restart.' },
           canRestart: { type: 'boolean', description: 'Whether restart can restore this session without pairing.' },
@@ -1000,7 +1000,7 @@ export const openApiSpec: Record<string, unknown> = {
           status: ref('SessionState'),
           phone: { type: ['string', 'null'], description: 'Connected WhatsApp number (digits), if known.' },
           qrDataUrl: { type: ['string', 'null'], description: 'QR code as a data URL while `status` is `qr`, else null.' },
-          qrLink: { type: ['string', 'null'], format: 'uri', description: 'Same-phone link URL (`https://wa.me/settings/linked_devices#...`) while `status` is `qr`, else null. Open it on the phone that has WhatsApp to link without scanning the QR. It expires with the QR and is a secret like the QR itself — anyone holding a fresh link can link the device, so never log or share it.' },
+          qrLink: { type: ['string', 'null'], format: 'uri', description: 'Same-phone link URL (`https://wa.me/settings/linked_devices#...`) while `status` is `qr`, else null. Opening it on the phone that has WhatsApp starts linking, but WhatsApp may still ask to scan the QR again (companion_reg_refresh), so same-phone linking is not guaranteed — pairing code is the reliable same-phone path. It expires with the QR and is a secret like the QR itself — anyone holding a fresh link can link the device, so never log or share it.' },
           qrExpiresAt: { type: ['string', 'null'], format: 'date-time' },
           antibanStats: {
             type: ['object', 'null'],

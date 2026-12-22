@@ -115,13 +115,14 @@ function SessionCard({ session, onUpdate, onReload, requestPoll }: {
   const [pairPhone, setPairPhone] = useState('');
   const [pairCode, setPairCode] = useState<string | null>(null);
   const [pairError, setPairError] = useState<string | null>(null);
+  const [codeCopied, setCodeCopied] = useState(false);
   const name = session.name?.trim() || t('unnamedSession');
   const isOpen = session.status === 'open';
 
   // QR/connecting sessions show the QR panel without an extra tap.
   useEffect(() => {
     if ((session.status === 'qr' || session.status === 'connecting') && !panel) setPanel('qr');
-    if (session.status === 'open') { setPanel(null); setPairCode(null); }
+    if (session.status === 'open') { setPanel(null); setPairCode(null); setCodeCopied(false); }
   }, [session.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (key: string, fn: () => Promise<void>) => {
@@ -151,9 +152,25 @@ function SessionCard({ session, onUpdate, onReload, requestPoll }: {
   const disconnect = (logout: boolean) => run(logout ? 'logout' : 'disconnect', async () => {
     await api.disconnectSession(session.id, logout);
     message.success(logout ? t('loggedOutMsg') : t('disconnectedMsg'));
-    setPairCode(null); setPanel(null);
+    setPairCode(null); setCodeCopied(false); setPanel(null);
     await onReload();
   });
+
+  // Copy the 8-char code without the dash so pasting into WhatsApp fills the boxes.
+  const copyText = async (text: string): Promise<boolean> => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      const ok = !!document.execCommand?.('copy');
+      ta.remove();
+      return ok;
+    }
+  };
 
   const getPairingCode = async () => {
     if (busy) return;
@@ -162,11 +179,19 @@ function SessionCard({ session, onUpdate, onReload, requestPoll }: {
       setPairError(t('pairNumberHint'));
       return;
     }
-    setBusy('pairing'); setPairError(null); setPairCode(null);
+    setBusy('pairing'); setPairError(null); setPairCode(null); setCodeCopied(false);
     try {
       const res = await api.pairingCodeSession(session.id, digits);
       setPairCode(res.code);
       requestPoll(120000);
+      // Best-effort auto-copy: the Get-code tap is the user gesture, but the
+      // async fetch can lose it in some browsers, so only claim success when
+      // the clipboard write actually succeeded. The green button below is
+      // the reliable path.
+      if (await copyText(res.code.replace(/-/g, ''))) {
+        setCodeCopied(true);
+        message.success(t('pairingCopied'));
+      }
       await onReload();
     } catch (err: any) { setPairError(err.message); }
     finally { setBusy(null); }
@@ -174,19 +199,22 @@ function SessionCard({ session, onUpdate, onReload, requestPoll }: {
 
   const copyPairCode = async () => {
     if (!pairCode) return;
-    const text = pairCode.replace(/-/g, '');
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
-      await navigator.clipboard.writeText(text);
+    if (await copyText(pairCode.replace(/-/g, ''))) {
+      setCodeCopied(true);
       message.success(t('pairingCopied'));
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select();
-      const ok = document.execCommand?.('copy');
-      ta.remove();
-      if (ok) message.success(t('pairingCopied'));
-      else message.error(t('errCopy'));
+    } else message.error(t('errCopyManual'));
+  };
+
+  const copyAndOpenWhatsApp = async () => {
+    if (!pairCode) return;
+    if (await copyText(pairCode.replace(/-/g, ''))) {
+      setCodeCopied(true);
+      message.success(t('pairingCopied'));
+      // Plain Linked Devices link only — never put the code in the URL.
+      window.location.href = 'https://wa.me/settings/linked_devices';
+    } else {
+      // Stay here so the user can copy the visible code manually first.
+      message.error(t('errCopyManual'));
     }
   };
 
@@ -259,46 +287,8 @@ function SessionCard({ session, onUpdate, onReload, requestPoll }: {
                 children: (
                   <Space direction="vertical" size="middle" style={{ width: '100%' }}>
                     <Paragraph type="secondary" style={{ marginBottom: 0 }}>{t('qrHelp')}</Paragraph>
-                    {session.qrLink && (
-                      <div style={{
-                        background: '#eefaf0', border: '1px solid #bfe8cc',
-                        borderRadius: 16, padding: '28px 20px 24px', textAlign: 'center',
-                      }}>
-                        <div style={{
-                          fontSize: 24, fontWeight: 500, lineHeight: 1.3,
-                          color: '#0a2e1c', marginBottom: 14,
-                        }}>
-                          {t('linkFromPhoneTitle')}
-                        </div>
-                        <Paragraph style={{
-                          color: '#1c6b47', fontSize: 18, lineHeight: 1.45, marginBottom: 24,
-                        }}>
-                          {t('linkFromPhoneText')}
-                        </Paragraph>
-                        <Button href={session.qrLink} rel="noreferrer"
-                          style={{
-                            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10,
-                            width: '100%', minHeight: 60, height: 'auto', padding: '14px 12px',
-                            background: '#00a651', borderColor: '#00a651', color: '#fff',
-                            fontSize: 17, fontWeight: 700, borderRadius: 14,
-                            boxShadow: 'none',
-                            whiteSpace: 'normal', overflowWrap: 'anywhere',
-                          }}>
-                          <svg width="22" height="30" viewBox="0 0 22 30" fill="none" aria-hidden="true"
-                            style={{ flex: '0 0 auto' }}>
-                            <rect x="1.5" y="1.5" width="19" height="27" rx="3.5"
-                              stroke="#fff" strokeWidth="2.4" />
-                            <circle cx="11" cy="24" r="1.6" fill="#fff" />
-                          </svg>
-                          <span>{t('openWhatsAppToLink')}</span>
-                        </Button>
-                      </div>
-                    )}
                     {session.qrDataUrl ? (
                       <div style={{ textAlign: 'center' }}>
-                        {session.qrLink && (
-                          <Paragraph type="secondary" style={{ marginBottom: 8 }}>{t('orScanQr')}</Paragraph>
-                        )}
                         <img src={session.qrDataUrl} alt={t('qrAlt')}
                           style={{ width: 240, maxWidth: '100%', height: 'auto', border: '1px solid #f0f0f0', borderRadius: 8 }} />
                         <Paragraph type="secondary" style={{ marginBottom: 0 }}>
@@ -336,6 +326,28 @@ function SessionCard({ session, onUpdate, onReload, requestPoll }: {
                         <div style={{ fontSize: 36, fontWeight: 700, letterSpacing: 4, color: '#5b00e6', overflowWrap: 'anywhere' }}>
                           {pairCode}
                         </div>
+                        {codeCopied && (
+                          <Paragraph style={{ color: '#1c6b47', fontWeight: 600, marginBottom: 8 }}>
+                            ✓ {t('codeAutoCopied')}
+                          </Paragraph>
+                        )}
+                        <Button size="large" onClick={copyAndOpenWhatsApp}
+                          style={{
+                            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10,
+                            width: '100%', minHeight: 56, height: 'auto', padding: '12px',
+                            background: '#00a651', borderColor: '#00a651', color: '#fff',
+                            fontSize: 16, fontWeight: 700, borderRadius: 12, boxShadow: 'none',
+                            whiteSpace: 'normal', overflowWrap: 'anywhere',
+                          }}>
+                          <CopyOutlined />
+                          <span>{t('copyCodeOpenWhatsApp')}</span>
+                        </Button>
+                        <Paragraph style={{ textAlign: 'left', marginTop: 12, marginBottom: 4 }}>
+                          {t('pairStepsAfterCopy')}
+                        </Paragraph>
+                        <Paragraph type="secondary" style={{ textAlign: 'left', marginBottom: 8 }}>
+                          {t('pairNotificationAlt')}
+                        </Paragraph>
                         <Paragraph type="secondary" style={{ marginBottom: 8 }}>{t('pairCodeHelp')}</Paragraph>
                         <Button icon={<CopyOutlined />} size="large" style={btn} onClick={copyPairCode}>
                           {t('copyCode')}
