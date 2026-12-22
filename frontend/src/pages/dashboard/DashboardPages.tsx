@@ -1,12 +1,12 @@
 import { CopyOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import {
-  Alert, App, Button, Card, Checkbox, Col, Empty, Form, Input, Modal, Popconfirm, Progress,
+  Alert, App, Button, Card, Checkbox, Col, Collapse, Empty, Form, Input, Modal, Popconfirm, Progress,
   Row, Segmented, Select, Space, Spin, Statistic, Table, Tabs, Tag, Typography,
 } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  api, type ApiKeyRow, type MessageRow, type Plan, type Usage, type WaSession,
+  api, type ApiKeyRow, type MessageRow, type OutgoingButton, type Plan, type Usage, type WaSession,
 } from '../../api/client';
 import { useAuth } from '../../auth/AuthContext';
 import { StatusTag, formatDate, planLabel } from '../../components/common';
@@ -652,8 +652,26 @@ export function SendMessagePage() {
   const msgType = Form.useWatch('msgType', form) ?? 'text';
   const previewText = Form.useWatch('text', form) as string | undefined;
   const previewImage = Form.useWatch('imageUrl', form) as string | undefined;
-  const previewButtonText = Form.useWatch('buttonText', form) as string | undefined;
   const [previewImgBroken, setPreviewImgBroken] = useState(false);
+  type BtnDraft = { type: OutgoingButton['type']; text: string; value: string };
+  const [btnDrafts, setBtnDrafts] = useState<BtnDraft[]>([{ type: 'url', text: '', value: '' }]);
+  const optOuts = useLoad(() => api.optOuts());
+  const setBtn = (i: number, patch: Partial<BtnDraft>) =>
+    setBtnDrafts((prev) => prev.map((b, j) => (j === i ? { ...b, ...patch } : b)));
+  const replyMixed = btnDrafts.some((b) => b.type === 'reply')
+    && btnDrafts.some((b) => b.type !== 'reply');
+  const buildButtons = (): OutgoingButton[] | null => {
+    const out: OutgoingButton[] = [];
+    for (const b of btnDrafts) {
+      const text = b.text.trim(); const value = b.value.trim();
+      if (!text || !value) return null;
+      if (b.type === 'url') out.push({ type: 'url', text, url: value });
+      else if (b.type === 'reply') out.push({ type: 'reply', text, id: value });
+      else if (b.type === 'copy') out.push({ type: 'copy', text, copyCode: value });
+      else out.push({ type: 'call', text, phone: value.replace(/\D/g, '') });
+    }
+    return out.length ? out : null;
+  };
 
   // Preselect the default session if connected, else the first connected one.
   useEffect(() => {
@@ -705,13 +723,31 @@ export function SendMessagePage() {
           }
           setBusy(true); setError(null); setResult(null); setNotConnected(false);
           try {
+            let buttons: OutgoingButton[] | undefined;
+            let list: any;
+            if (values.msgType === 'button') {
+              if (replyMixed) { setBusy(false); setError(t('replyMixWarning')); return; }
+              buttons = buildButtons() ?? undefined;
+              if (!buttons) { setBusy(false); setError(t('fillAllButtons')); return; }
+            }
+            if (values.msgType === 'list') {
+              const rows = String(values.listRows ?? '').split('\n')
+                .map((line: string) => line.trim()).filter(Boolean)
+                .map((line: string) => {
+                  const [id, title, description] = line.split('|').map((x) => x.trim());
+                  return { id, title, ...(description ? { description } : {}) };
+                })
+                .filter((r: any) => r.id && r.title);
+              if (!values.listButtonText?.trim() || !rows.length) {
+                setBusy(false); setError(t('fillList')); return;
+              }
+              list = { buttonText: values.listButtonText.trim(), sections: [{ rows }] };
+            }
             const res = await api.sendMessage(
               values.to.replace(/\D/g, ''), values.text.trim(), values.sessionId,
               {
-                imageUrl: values.msgType !== 'text' ? values.imageUrl?.trim() : undefined,
-                button: values.msgType === 'button'
-                  ? { text: values.buttonText.trim(), url: values.buttonUrl.trim() }
-                  : undefined,
+                imageUrl: values.msgType !== 'text' ? values.imageUrl?.trim() || undefined : undefined,
+                buttons, list,
               },
             );
             setResult(t('messageQueued', { id: res.messageId }));
@@ -739,13 +775,14 @@ export function SendMessagePage() {
             <Input placeholder="919999999999" inputMode="tel" autoComplete="tel" style={{ minHeight: 44, fontSize: 16 }} />
           </Form.Item>
           <Form.Item name="msgType">
-            <Segmented block size="large" options={[
+            <Segmented block size="large" style={{ fontSize: 13 }} options={[
               { value: 'text', label: t('msgTypeText') },
               { value: 'image', label: t('msgTypeImage') },
               { value: 'button', label: t('msgTypeButton') },
+              { value: 'list', label: t('msgTypeList') },
             ]} />
           </Form.Item>
-          {msgType === 'button' && (
+          {(msgType === 'button' || msgType === 'list') && (
             <Alert type="warning" showIcon message={t('experimentalButtonWarning')}
               style={{ marginBottom: 16 }} />
           )}
@@ -765,22 +802,57 @@ export function SendMessagePage() {
             <Input.TextArea rows={4} maxLength={4096} showCount placeholder={t('messagePlaceholder')} />
           </Form.Item>
           {msgType === 'button' && (
+            <div style={{ marginBottom: 16 }}>
+              <Space wrap style={{ marginBottom: 8 }}>
+                <Button style={{ minHeight: 44 }} onClick={() => setBtnDrafts([
+                  { type: 'reply', text: 'Yes', value: 'YES' },
+                  { type: 'reply', text: 'Stop', value: 'STOP' },
+                ])}>{t('yesStopPreset')}</Button>
+                <Button style={{ minHeight: 44 }} disabled={btnDrafts.length >= 3}
+                  onClick={() => setBtnDrafts((prev) => [...prev, { type: 'url', text: '', value: '' }])}>
+                  + {t('addButton')} ({btnDrafts.length}/3)
+                </Button>
+              </Space>
+              {replyMixed && <Alert type="error" showIcon message={t('replyMixWarning')} style={{ marginBottom: 8 }} />}
+              {btnDrafts.map((b, i) => (
+                <Card key={i} size="small" style={{ marginBottom: 8 }}>
+                  <Select value={b.type} size="large" style={{ width: '100%', minHeight: 44, marginBottom: 8 }}
+                    onChange={(type) => setBtn(i, { type, value: '' })}
+                    options={[
+                      { value: 'url', label: t('btnTypeLink') },
+                      { value: 'reply', label: t('btnTypeReply') },
+                      { value: 'copy', label: t('btnTypeCopy') },
+                      { value: 'call', label: t('btnTypeCall') },
+                    ]} />
+                  <Input value={b.text} maxLength={20} showCount placeholder={t('buttonTextLabel')}
+                    onChange={(e) => setBtn(i, { text: e.target.value })}
+                    style={{ minHeight: 44, fontSize: 16, marginBottom: 8 }} />
+                  <Input value={b.value}
+                    placeholder={b.type === 'url' ? t('buttonUrlLabel')
+                      : b.type === 'reply' ? t('btnReplyId')
+                      : b.type === 'copy' ? t('btnCopyCode') : t('btnCallPhone')}
+                    inputMode={b.type === 'url' ? 'url' : b.type === 'call' ? 'tel' : 'text'}
+                    onChange={(e) => setBtn(i, { value: e.target.value })}
+                    style={{ minHeight: 44, fontSize: 16 }} />
+                  {btnDrafts.length > 1 && (
+                    <Button danger type="text" style={{ minHeight: 44, marginTop: 4 }}
+                      onClick={() => setBtnDrafts((prev) => prev.filter((_, j) => j !== i))}>
+                      {t('removeButton')}
+                    </Button>
+                  )}
+                </Card>
+              ))}
+            </div>
+          )}
+          {msgType === 'list' && (
             <>
-              <Form.Item name="buttonText" label={t('buttonTextLabel')}
-                rules={[
-                  { required: true, whitespace: true, message: t('enterButtonText') },
-                  { max: 20, message: t('tooLong') },
-                ]}>
-                <Input maxLength={20} showCount placeholder="Open offer"
-                  style={{ minHeight: 44, fontSize: 16 }} />
+              <Form.Item name="listButtonText" label={t('listButtonText')}
+                rules={[{ required: true, whitespace: true, message: t('fillList') }, { max: 20, message: t('tooLong') }]}>
+                <Input maxLength={20} showCount placeholder="Choose" style={{ minHeight: 44, fontSize: 16 }} />
               </Form.Item>
-              <Form.Item name="buttonUrl" label={t('buttonUrlLabel')}
-                rules={[
-                  { required: true, message: t('enterButtonUrl') },
-                  { pattern: /^https:\/\/\S+$/, message: t('validHttpsUrl') },
-                ]}>
-                <Input placeholder="https://example.com/offer" inputMode="url"
-                  style={{ minHeight: 44, fontSize: 16 }} />
+              <Form.Item name="listRows" label={t('listRowsLabel')} help={t('listRowsHelp')}
+                rules={[{ required: true, whitespace: true, message: t('fillList') }]}>
+                <Input.TextArea rows={4} placeholder={'size_s | Small | For one person\nsize_l | Large | For family'} />
               </Form.Item>
             </>
           )}
@@ -805,14 +877,22 @@ export function SendMessagePage() {
                 <div style={{ padding: '8px 4px 4px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                   {previewText?.trim() || t('messagePlaceholder')}
                 </div>
-                {msgType === 'button' && (
-                  <div style={{
+                {msgType === 'button' && btnDrafts.map((b, i) => (
+                  <div key={i} style={{
                     marginTop: 8, borderTop: '1px solid rgba(0,0,0,0.12)',
                     paddingTop: 10, paddingBottom: 4, textAlign: 'center',
                     color: '#027eb5', fontWeight: 600, overflowWrap: 'anywhere',
                   }}>
-                    🔗 {previewButtonText?.trim() || 'Open offer'}
+                    {b.type === 'url' ? '🔗' : b.type === 'reply' ? '↩' : b.type === 'copy' ? '📋' : '📞'}{' '}
+                    {b.text.trim() || 'Button'}
                   </div>
+                ))}
+                {msgType === 'list' && (
+                  <div style={{
+                    marginTop: 8, borderTop: '1px solid rgba(0,0,0,0.12)',
+                    paddingTop: 10, paddingBottom: 4, textAlign: 'center',
+                    color: '#027eb5', fontWeight: 600,
+                  }}>☰ {form.getFieldValue('listButtonText') || 'Choose'}</div>
                 )}
               </div>
             </div>
@@ -827,6 +907,26 @@ export function SendMessagePage() {
             style={{ minHeight: 44 }}>{t('sendMessage')}</Button>
         </Form>
       </Card>
+      <Collapse style={{ maxWidth: 640, marginTop: 16 }} items={[{
+        key: 'optouts',
+        label: `${t('optOutsTitle')} (${optOuts.data?.optOuts.length ?? 0})`,
+        children: (
+          <>
+            <Paragraph type="secondary">{t('optOutsHelp')}</Paragraph>
+            {(optOuts.data?.optOuts ?? []).length === 0
+              ? <Text type="secondary">{t('noOptOuts')}</Text>
+              : (optOuts.data?.optOuts ?? []).map((o) => (
+                <div key={o.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <Text>{o.phone}</Text>
+                  <Button danger type="text" style={{ minHeight: 44 }} onClick={async () => {
+                    await api.removeOptOut(o.phone).catch(() => undefined);
+                    optOuts.reload();
+                  }}>{t('removeButton')}</Button>
+                </div>
+              ))}
+          </>
+        ),
+      }]} />
     </>
   );
 }

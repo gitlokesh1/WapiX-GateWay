@@ -676,6 +676,8 @@ test('webhook message.received payload carries session fields', async () => {
         participant: null,
         messageId: 'IN1',
         text: 'hello there',
+        buttonReply: null,
+        listReply: null,
         sessionId: row.id,
         externalId: 'user_123',
         sessionPhone: sock.phone,
@@ -1242,4 +1244,184 @@ test('image+caption and experimental CTA button sends; validation + idempotency'
     }
     assert.equal(sock.sent.length, 3, 'invalid sends never reach socket');
   } finally { await close(); }
+});
+
+
+test('all buttons + list, reply parse, STOP opt-out, START removes', async () => {
+  const { base, close, sockets, db } = await boot();
+  try {
+    const cust = await register(base, 'allbtn@test.com');
+    const other = await register(base, 'allbtn2@test.com');
+    const def = (await fetch(`${base}/api/sessions`, { headers: auth(cust.token) })
+      .then((r) => r.json())).sessions[0];
+    const sock = await connectAndOpen(base, cust.token, def.id, sockets);
+    const send = (body: any, token = cust.token) => fetch(`${base}/api/send-message`, {
+      method: 'POST', headers: auth(token), body: JSON.stringify(body),
+    });
+    const to = '919999999999';
+
+    // Mixed CTA trio: url + copy + call.
+    let res = await send({
+      to, text: 'Pick one', recipientOptIn: true,
+      buttons: [
+        { type: 'url', text: 'Open', url: 'https://example.com' },
+        { type: 'copy', text: 'Copy code', copyCode: 'SAVE10' },
+        { type: 'call', text: 'Call us', phone: '919888888888' },
+      ],
+    });
+    assert.equal(res.status, 202, await res.clone().text());
+    const trio = await res.json();
+    await waitFor(async () => sock.sent.length >= 1, 'cta trio sent');
+    assert.deepEqual(sock.sent[0].content.interactive.nativeFlow.buttons, [
+      { type: 'cta_url', text: 'Open', url: 'https://example.com' },
+      { type: 'cta_copy', text: 'Copy code', code: 'SAVE10' },
+      { type: 'cta_call', text: 'Call us', phoneNumber: '919888888888' },
+    ]);
+    const trioDetail = await fetch(`${base}/api/messages/${trio.messageId}`,
+      { headers: auth(cust.token) }).then((r) => r.json());
+    assert.equal(trioDetail.message.buttons.length, 3);
+    assert.equal(trioDetail.message.list, null);
+
+    // Reply buttons Yes + Stop.
+    res = await send({
+      to, text: 'Continue?', recipientOptIn: true,
+      buttons: [
+        { type: 'reply', text: 'Yes', id: 'YES' },
+        { type: 'reply', text: 'Stop', id: 'STOP' },
+      ],
+    });
+    assert.equal(res.status, 202);
+    await waitFor(async () => sock.sent.length >= 2, 'reply buttons sent');
+    assert.deepEqual(sock.sent[1].content.interactive.nativeFlow.buttons, [
+      { type: 'quick_reply', id: 'YES', text: 'Yes' },
+      { type: 'quick_reply', id: 'STOP', text: 'Stop' },
+    ]);
+
+    // List message.
+    res = await send({
+      to, text: 'Choose size', recipientOptIn: true,
+      list: {
+        buttonText: 'Choose',
+        sections: [{ title: 'Sizes', rows: [
+          { id: 'size_s', title: 'Small', description: 'One person' },
+          { id: 'size_l', title: 'Large' },
+        ] }],
+      },
+    });
+    assert.equal(res.status, 202, await res.clone().text());
+    await waitFor(async () => sock.sent.length >= 3, 'list sent');
+    assert.equal(sock.sent[2].content.interactive.nativeFlow.buttons[0].type, 'single_select');
+    assert.equal(
+      sock.sent[2].content.interactive.nativeFlow.buttons[0].sections[0].rows[0].id, 'size_s');
+
+    // Validation: mix reply+cta, >3, button+buttons, list+buttons,
+    // dup reply ids, bad call phone, http url in buttons.
+    for (const bad of [
+      { buttons: [{ type: 'reply', text: 'Yes', id: 'YES' },
+                  { type: 'url', text: 'Open', url: 'https://example.com' }] },
+      { buttons: [1, 2, 3, 4].map((n) => ({ type: 'reply', text: `B${n}`, id: `b${n}` })) },
+      { button: { text: 'Open', url: 'https://example.com' },
+        buttons: [{ type: 'reply', text: 'Yes', id: 'YES' }] },
+      { list: { buttonText: 'Choose', sections: [{ rows: [{ id: 'a', title: 'A' }] }] },
+        buttons: [{ type: 'reply', text: 'Yes', id: 'YES' }] },
+      { buttons: [{ type: 'reply', text: 'Yes', id: 'YES' },
+                  { type: 'reply', text: 'Again', id: 'YES' }] },
+      { buttons: [{ type: 'call', text: 'Call', phone: '123' }] },
+      { buttons: [{ type: 'url', text: 'Open', url: 'http://example.com' }] },
+      { buttons: [{ type: 'copy', text: 'Copy' }] },
+    ]) {
+      res = await send({ to, text: 'x', recipientOptIn: true, ...bad });
+      assert.equal(res.status, 400, JSON.stringify(bad));
+    }
+    assert.equal(sock.sent.length, 3, 'invalid button sends never reach socket');
+
+    // Incoming STOP button tap -> opt-out; webhook parse covered by
+    // payload shape via db + blocked send.
+    sock.ev.emit('messages.upsert', {
+      messages: [{
+        key: { remoteJid: `${to}@s.whatsapp.net`, id: 'IN-STOP', fromMe: false },
+        message: {
+          interactiveResponseMessage: {
+            body: { text: 'Stop' },
+            nativeFlowResponseMessage: {
+              name: 'quick_reply', paramsJson: JSON.stringify({ id: 'STOP', display_text: 'Stop' }),
+            },
+          },
+        },
+      }],
+    });
+    await waitFor(async () => {
+      const rows = await db.all('SELECT * FROM opt_outs WHERE tenant_id = ?', cust.tenant.id);
+      return rows.length ? rows : null;
+    }, 'opt-out recorded');
+    res = await send({ to, text: 'again', recipientOptIn: true });
+    assert.equal(res.status, 403, 'send to opted-out blocked');
+    assert.equal(sock.sent.length, 3);
+
+    // Opt-out API + tenant isolation.
+    let list = await fetch(`${base}/api/opt-outs`, { headers: auth(cust.token) }).then((r) => r.json());
+    assert.equal(list.optOuts.length, 1);
+    assert.equal(list.optOuts[0].phone, to);
+    assert.equal(list.optOuts[0].source, 'button');
+    list = await fetch(`${base}/api/opt-outs`, { headers: auth(other.token) }).then((r) => r.json());
+    assert.equal(list.optOuts.length, 0, 'other tenant sees no opt-outs');
+    res = await fetch(`${base}/api/opt-outs/${to}`, { method: 'DELETE', headers: auth(other.token) });
+    assert.equal(res.status, 404, 'other tenant cannot delete');
+
+    // Plain-text START removes opt-out; send works again.
+    sock.ev.emit('messages.upsert', {
+      messages: [{
+        key: { remoteJid: `${to}@s.whatsapp.net`, id: 'IN-START', fromMe: false },
+        message: { conversation: 'START' },
+      }],
+    });
+    await waitFor(async () => {
+      const rows = await db.all('SELECT * FROM opt_outs WHERE tenant_id = ?', cust.tenant.id);
+      return rows.length === 0 ? true : null;
+    }, 'opt-out removed by START');
+    res = await send({ to, text: 'welcome back', recipientOptIn: true });
+    assert.equal(res.status, 202);
+
+    // Plain-text STOP + dashboard DELETE removal.
+    sock.ev.emit('messages.upsert', {
+      messages: [{
+        key: { remoteJid: `${to}@s.whatsapp.net`, id: 'IN-STOP2', fromMe: false },
+        message: { conversation: 'stop' },
+      }],
+    });
+    await waitFor(async () => {
+      const rows = await db.all('SELECT * FROM opt_outs WHERE tenant_id = ?', cust.tenant.id);
+      return rows.length ? rows : null;
+    }, 'text STOP opt-out');
+    res = await fetch(`${base}/api/opt-outs/${to}`, { method: 'DELETE', headers: auth(cust.token) });
+    assert.equal(res.status, 200);
+  } finally { await close(); }
+});
+
+test('incoming reply parsing: all response shapes', async () => {
+  const { parseIncomingMessage, optKeyword } = await import('../src/lib/incoming.js');
+  assert.deepEqual(parseIncomingMessage({ conversation: 'hi' }),
+    { text: 'hi', buttonReply: null, listReply: null });
+  assert.deepEqual(parseIncomingMessage({
+    interactiveResponseMessage: {
+      body: { text: 'Small' },
+      nativeFlowResponseMessage: { name: 'single_select', paramsJson: '{"id":"size_s"}' },
+    },
+  }).listReply, { id: 'size_s', title: 'Small', description: null });
+  assert.deepEqual(parseIncomingMessage({
+    templateButtonReplyMessage: { selectedId: 'YES', selectedDisplayText: 'Yes' },
+  }).buttonReply, { id: 'YES', text: 'Yes' });
+  assert.deepEqual(parseIncomingMessage({
+    buttonsResponseMessage: { selectedButtonId: 'b1', selectedDisplayText: 'One' },
+  }).buttonReply, { id: 'b1', text: 'One' });
+  assert.deepEqual(parseIncomingMessage({
+    listResponseMessage: {
+      title: 'Small', description: 'One person',
+      singleSelectReply: { selectedRowId: 'size_s' },
+    },
+  }).listReply, { id: 'size_s', title: 'Small', description: 'One person' });
+  assert.equal(optKeyword('STOP'), 'stop');
+  assert.equal(optKeyword('unsubscribe'), 'stop');
+  assert.equal(optKeyword('JOIN'), 'start');
+  assert.equal(optKeyword('please stop now'), null);
 });

@@ -10,6 +10,7 @@ import type { Database } from '../../db/database.js';
 import { newId, nowIso } from '../../lib/crypto.js';
 import { getEffectiveLimits } from '../../lib/plan-limits.js';
 import { buildMessageContent, type OutgoingMessage } from '../../lib/message-content.js';
+import { optKeyword, parseIncomingMessage, phoneFromJid as senderPhoneFromJid } from '../../lib/incoming.js';
 import { AuthStateStore, type DbAuthState } from './auth-state.js';
 import {
   ensureDefaultSessionRow, getSessionRow, getSessionRowByExternalId,
@@ -821,13 +822,38 @@ export class SessionManager {
       for (const msg of messages) {
         if (!msg.message || msg.key.fromMe) continue;
         if (msg.key.remoteJid === 'status@broadcast') continue; // status posts, not chats
+        const parsed = parseIncomingMessage(msg.message);
+        // STOP/UNSUBSCRIBE (button tap or plain text) opts the sender
+        // out; START/JOIN opts back in. Direct chats only — a group
+        // participant tapping STOP must not opt out the group.
+        const senderPhone = senderPhoneFromJid(msg.key.remoteJid);
+        const keyword = optKeyword(
+          parsed.buttonReply?.id, parsed.buttonReply?.text,
+          parsed.listReply?.id, parsed.text,
+        );
+        if (senderPhone && keyword === 'stop') {
+          void this.db.run(
+            `INSERT INTO opt_outs (id, tenant_id, phone, source, created_at)
+             VALUES (?,?,?,?,?)
+             ON CONFLICT (tenant_id, phone) DO NOTHING`,
+            newId(), tenantId, senderPhone,
+            parsed.buttonReply ? 'button' : 'text', nowIso(),
+          ).catch(() => undefined);
+        } else if (senderPhone && keyword === 'start') {
+          void this.db.run(
+            'DELETE FROM opt_outs WHERE tenant_id = ? AND phone = ?',
+            tenantId, senderPhone,
+          ).catch(() => undefined);
+        }
         // Do not block message processing on a slow customer webhook.
         void this.webhooks.deliver(tenantId, 'message.received', {
           from: msg.key.remoteJid,
           // Group messages: `from` is the group JID, participant is the sender.
           participant: msg.key.participant ?? null,
           messageId: msg.key.id,
-          text: msg.message.conversation ?? msg.message.extendedTextMessage?.text ?? null,
+          text: parsed.text,
+          buttonReply: parsed.buttonReply,
+          listReply: parsed.listReply,
           sessionId,
           externalId: session.externalId,
           sessionPhone: session.phone ?? phoneFromJid(sock.user?.id),

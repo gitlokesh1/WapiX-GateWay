@@ -576,8 +576,12 @@ export const openApiSpec: Record<string, unknown> = {
           'status. Sending pace is limited to WhatsApp-safe rates, so `sent` may lag `queued`.',
           'Choose the sending number with `sessionId` and/or `externalId`; omit both to send',
           'from your default session. Optional `imageUrl` sends image + caption; optional',
-          '`button` adds an EXPERIMENTAL interactive CTA URL button (rendering not guaranteed,',
-          'higher ban risk — test on your own number first).',
+          '`buttons` adds up to 3 EXPERIMENTAL interactive buttons (url/reply/copy/call;',
+          'reply buttons cannot mix with the others — WhatsApp renders one kind only), or',
+          '`list` sends a single_select list. Rendering is not guaranteed and ban risk is',
+          'higher — test on your own number first. Numbers that reply STOP/UNSUBSCRIBE are',
+          'opted out automatically: further sends to them return 403 until they send',
+          'START/JOIN or you remove them via DELETE /api/opt-outs/{phone}.',
         ].join('\n'),
         security: eitherAuth,
         parameters: [
@@ -618,6 +622,48 @@ export const openApiSpec: Record<string, unknown> = {
                 url: { type: 'string', maxLength: 2048, example: 'https://example.com/offer' },
               },
             },
+            buttons: {
+              type: 'array', minItems: 1, maxItems: 3,
+              description: 'EXPERIMENTAL native-flow buttons. type url {text,url https} opens a link; reply {text,id} sends the id back (webhook buttonReply; id STOP opts the number out); copy {text,copyCode}; call {text,phone}. Reply buttons cannot mix with url/copy/call. Not an official Business API template; rendering not guaranteed.',
+              items: {
+                type: 'object', additionalProperties: false, required: ['type', 'text'],
+                properties: {
+                  type: { type: 'string', enum: ['url', 'reply', 'copy', 'call'] },
+                  text: { type: 'string', minLength: 1, maxLength: 20 },
+                  url: { type: 'string', maxLength: 2048, description: 'https URL (type=url)' },
+                  id: { type: 'string', maxLength: 64, description: 'Reply id returned in webhook (type=reply)' },
+                  copyCode: { type: 'string', maxLength: 128, description: 'Text copied on tap (type=copy)' },
+                  phone: { type: 'string', description: 'Number to call, international format (type=call)' },
+                },
+              },
+            },
+            list: {
+              type: 'object', additionalProperties: false, required: ['buttonText', 'sections'],
+              description: 'EXPERIMENTAL single_select list (phone apps only). Mutually exclusive with buttons. Row taps arrive as webhook listReply.',
+              properties: {
+                buttonText: { type: 'string', minLength: 1, maxLength: 20 },
+                sections: {
+                  type: 'array', minItems: 1, maxItems: 10,
+                  items: {
+                    type: 'object', additionalProperties: false, required: ['rows'],
+                    properties: {
+                      title: { type: 'string', maxLength: 24 },
+                      rows: {
+                        type: 'array', minItems: 1, maxItems: 10,
+                        items: {
+                          type: 'object', additionalProperties: false, required: ['id', 'title'],
+                          properties: {
+                            id: { type: 'string', maxLength: 64 },
+                            title: { type: 'string', maxLength: 24 },
+                            description: { type: 'string', maxLength: 72 },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
             recipientOptIn: {
               type: 'boolean',
               const: true,
@@ -644,10 +690,50 @@ export const openApiSpec: Record<string, unknown> = {
           }),
           400: err('Validation failed (bad number, empty/overlong text, missing opt-in, bad Idempotency-Key, or sessionId/externalId naming different sessions).'),
           401: unauthorized,
-          403: err('Account is disabled, or the chosen session is beyond your plan session limit (downgrade).'),
+          403: err('Account is disabled, the recipient opted out (STOP), or the chosen session is beyond your plan session limit (downgrade).'),
           404: err('No such session (sessionId/externalId) on your account.'),
           409: err('The chosen WhatsApp session is not connected (`details.messageId` identifies the recorded message, `details.sessionId` the session), or the Idempotency-Key was already used with a different payload.'),
           429: err('Monthly plan limit reached, or rate limit exceeded.'),
+        },
+      },
+    },
+    '/api/opt-outs': {
+      get: {
+        tags: ['Messages'],
+        summary: 'List opted-out numbers (STOP)',
+        description: 'Numbers that sent STOP/UNSUBSCRIBE (button or text). Sends to them return 403. START/JOIN from the number, or DELETE here, opts them back in.',
+        security: eitherAuth,
+        responses: {
+          200: ok('Opted-out numbers, newest first.', {
+            type: 'object', required: ['optOuts'],
+            properties: {
+              optOuts: {
+                type: 'array',
+                items: {
+                  type: 'object', required: ['id', 'phone', 'source', 'created_at'],
+                  properties: {
+                    id: { type: 'string' }, phone: { type: 'string', example: '919999999999' },
+                    source: { type: 'string', enum: ['button', 'text'] },
+                    created_at: { type: 'string' },
+                  },
+                },
+              },
+            },
+          }),
+          401: unauthorized, 429: tooMany,
+        },
+      },
+    },
+    '/api/opt-outs/{phone}': {
+      delete: {
+        tags: ['Messages'],
+        summary: 'Remove an opt-out (opt the number back in)',
+        security: eitherAuth,
+        parameters: [{ name: 'phone', in: 'path', required: true, schema: { type: 'string' }, example: '919999999999' }],
+        responses: {
+          200: ok('Removed.', { type: 'object', properties: { ok: { type: 'boolean' }, phone: { type: 'string' } } }),
+          400: err('Bad phone number.'), 401: unauthorized,
+          404: err('Opt-out not found.'), 429: tooMany,
         },
       },
     },
@@ -780,6 +866,19 @@ export const openApiSpec: Record<string, unknown> = {
           properties: {
             tenantId: { type: 'string' },
             event: { type: 'string', const: 'message.received' },
+            buttonReply: {
+              type: ['object', 'null'],
+              description: 'Set when the sender tapped a reply button: {id, text}. id STOP also opts the number out.',
+              properties: { id: { type: 'string' }, text: { type: 'string' } },
+            },
+            listReply: {
+              type: ['object', 'null'],
+              description: 'Set when the sender picked a list row: {id, title, description}.',
+              properties: {
+                id: { type: 'string' }, title: { type: 'string' },
+                description: { type: ['string', 'null'] },
+              },
+            },
             data: {
               type: 'object',
               required: ['from', 'messageId', 'text', 'sessionId', 'externalId', 'sessionPhone'],
@@ -1062,7 +1161,9 @@ export const openApiSpec: Record<string, unknown> = {
           text: { type: 'string', description: 'Body text, or caption for image/button messages.' },
           image_url: { type: ['string', 'null'], description: 'Image URL for image/button messages; null for plain text.' },
           button_text: { type: ['string', 'null'], description: 'Experimental CTA button label; null when no button.' },
-          button_url: { type: ['string', 'null'], description: 'Experimental CTA button URL; null when no button.' },
+          button_url: { type: ['string', 'null'], description: 'Legacy single CTA button URL; null when none.' },
+          buttons: { type: ['array', 'null'], description: 'Experimental buttons sent with this message; null for plain text/image.', items: { type: 'object' } },
+          list: { type: ['object', 'null'], description: 'Experimental single_select list sent; null otherwise.' },
           status: { type: 'string', enum: ['queued', 'sending', 'sent', 'failed', 'blocked'] },
           provider_message_id: { type: ['string', 'null'], description: 'WhatsApp message id once sent.' },
           error: { type: ['string', 'null'] },

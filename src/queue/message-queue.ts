@@ -1,6 +1,6 @@
 import type { Database } from '../db/database.js';
 import { nowIso } from '../lib/crypto.js';
-import type { OutgoingMessage } from '../lib/message-content.js';
+import { parseButtonsJson, type OutgoingMessage } from '../lib/message-content.js';
 
 export type SendFn = (
   tenantId: string, sessionId: string, to: string, payload: OutgoingMessage,
@@ -52,7 +52,7 @@ export class MessageQueue {
   async recoverQueued(limit = 1000): Promise<number> {
     const rows = await this.db.all(
       `SELECT id, tenant_id, session_id, recipient, text,
-              image_url, button_text, button_url FROM messages
+              image_url, button_text, button_url, buttons_json FROM messages
        WHERE status = 'queued' AND session_id IS NOT NULL
        ORDER BY created_at, id LIMIT ?`,
       limit,
@@ -63,6 +63,7 @@ export class MessageQueue {
         imageUrl: row.image_url ?? null,
         button: row.button_text && row.button_url
           ? { text: row.button_text, url: row.button_url } : null,
+        ...parseButtonsJson(row.buttons_json),
       });
     }
     return rows.length;
@@ -89,6 +90,14 @@ export class MessageQueue {
       // delivered (the route check only covers new sends).
       const tenant = await this.db
         .get('SELECT disabled FROM tenants WHERE id = ?', tenantId).catch(() => null);
+      const optedOut = await this.db
+        .get('SELECT id FROM opt_outs WHERE tenant_id = ? AND phone = ?', tenantId, to)
+        .catch(() => null);
+      if (optedOut) {
+        await this.update(messageId, tenantId, 'status=?, error=?, updated_at=?',
+          'failed', 'Recipient opted out (STOP)', nowIso());
+        return;
+      }
       if (tenant?.disabled) {
         await this.update(messageId, tenantId, 'status=?, error=?, updated_at=?',
           'failed', 'Account is disabled', nowIso());

@@ -114,6 +114,16 @@ curl -X POST localhost:3000/api/send-message -H 'content-type: application/json'
 #    "imageUrl":"https://example.com/offer.jpg",
 #    "button":{"text":"Open offer","url":"https://example.com/offer"}}
 # imageUrl must be public https (private/internal hosts rejected, SSRF guard).
+# buttons: up to 3 native-flow buttons — {type:"url",text,url},
+# {type:"reply",text,id}, {type:"copy",text,copyCode}, {type:"call",text,phone}.
+# Reply buttons cannot mix with url/copy/call (WhatsApp renders one kind).
+# list: {buttonText, sections:[{title, rows:[{id,title,description}]}]}
+# (single_select, phone apps only; mutually exclusive with buttons).
+# Button/list taps arrive in the message.received webhook as
+# buttonReply {id,text} / listReply {id,title,description}.
+# STOP/UNSUBSCRIBE (button or text) opts the number out: sends then
+# return 403 until START/JOIN or DELETE /api/opt-outs/{phone}
+# (GET /api/opt-outs lists them).
 # The button is a native-flow cta_url interactive message, NOT an official
 # Business API template: WhatsApp may not render it on every phone and it
 # carries higher restriction/ban risk. Test on your own number first.

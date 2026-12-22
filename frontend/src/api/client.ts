@@ -38,7 +38,18 @@ export interface MessageRow {
   created_at: string; updated_at: string;
   session_id?: string | null; session_name?: string | null; session_external_id?: string | null;
   image_url?: string | null; button_text?: string | null; button_url?: string | null;
+  buttons?: OutgoingButton[] | null; list?: OutgoingList | null;
 }
+export type OutgoingButton =
+  | { type: 'url'; text: string; url: string }
+  | { type: 'reply'; text: string; id: string }
+  | { type: 'copy'; text: string; copyCode: string }
+  | { type: 'call'; text: string; phone: string };
+export interface OutgoingList {
+  buttonText: string;
+  sections: Array<{ title?: string; rows: Array<{ id: string; title: string; description?: string }> }>;
+}
+export interface OptOutRow { id: string; phone: string; source: string; created_at: string }
 export interface AdminStats {
   users: number; tenants: number; disabledTenants: number;
   messagesThisMonth: number; messagesTotal: number; activeSessions: number;
@@ -179,7 +190,8 @@ export const api = {
 
   sendMessage: (
     to: string, text: string, sessionId?: string,
-    extras?: { imageUrl?: string; button?: { text: string; url: string } },
+    extras?: { imageUrl?: string; button?: { text: string; url: string };
+      buttons?: OutgoingButton[]; list?: OutgoingList },
   ) =>
     post<{ ok: boolean; messageId: string; status: string; sessionId?: string }>('/api/send-message',
       {
@@ -187,7 +199,13 @@ export const api = {
         ...(sessionId ? { sessionId } : {}),
         ...(extras?.imageUrl ? { imageUrl: extras.imageUrl } : {}),
         ...(extras?.button ? { button: extras.button } : {}),
+        ...(extras?.buttons?.length ? { buttons: extras.buttons } : {}),
+        ...(extras?.list ? { list: extras.list } : {}),
       }),
+  optOuts: () => request<{ optOuts: OptOutRow[] }>('/api/opt-outs'),
+  removeOptOut: (phone: string) =>
+    request<{ ok: boolean }>(`/api/opt-outs/${encodeURIComponent(phone)}`, { method: 'DELETE' }),
+
   messages: (limit: number, offset: number, status?: string) => {
     const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (status) q.set('status', status);

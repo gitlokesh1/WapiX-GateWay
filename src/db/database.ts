@@ -95,7 +95,7 @@ const SCHEMA = `
     id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES tenants(id),
     session_id TEXT,
     recipient TEXT NOT NULL, text TEXT NOT NULL,
-    image_url TEXT, button_text TEXT, button_url TEXT,
+    image_url TEXT, button_text TEXT, button_url TEXT, buttons_json TEXT,
     status TEXT NOT NULL DEFAULT 'queued',
     provider_message_id TEXT, error TEXT, attempts INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -108,6 +108,12 @@ const SCHEMA = `
   );
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS opt_outs (
+    id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES tenants(id),
+    phone TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'stop',
+    created_at TEXT NOT NULL,
+    UNIQUE (tenant_id, phone)
   );
   CREATE TABLE IF NOT EXISTS webhook_deliveries (
     id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, url TEXT NOT NULL,
@@ -153,6 +159,7 @@ const ADDED_COLUMNS: Array<[string, string, string]> = [
   ['messages', 'image_url', 'image_url TEXT'],
   ['messages', 'button_text', 'button_text TEXT'],
   ['messages', 'button_url', 'button_url TEXT'],
+  ['messages', 'buttons_json', 'buttons_json TEXT'],
   ['users', 'role', "role TEXT NOT NULL DEFAULT 'customer'"],
   ['tenants', 'disabled', 'disabled INTEGER NOT NULL DEFAULT 0'],
   // Per-tenant middleware preset override (NULL = global settings).
